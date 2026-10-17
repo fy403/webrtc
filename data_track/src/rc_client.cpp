@@ -193,6 +193,11 @@ void RCClient::sendSystemStatus() {
     // 构建状态数据
     std::map<std::string, std::string> statusData;
 
+    // ⚠️ 必须带 type="system_status"：接收端 ReceiverControlManager.handleTelemetryMessage()
+    // 会以 type 过滤，缺少该字段的消息会被整体丢弃（表现就是顶部状态栏永远是 "--"）。
+    // 与 Android 发送端 SignalControlManager.sendSystemStatus() 的协议保持一致。
+    statusData["type"] = "system_status";
+
     // 连接信息
     statusData["connection_count"] = std::to_string(getDataChannelCount());
 
