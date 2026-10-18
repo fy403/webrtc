@@ -241,12 +241,7 @@ window.addEventListener('load', () => {
         gpsSatellites: 0,
         homeLatitude: null,
         homeLongitude: null,
-        // IMU data for trajectory
-        accelAx: 0,
-        accelAy: 0,
-        accelAz: 0,
-        attitudePitch: 0,
-        attitudeRoll: 0,
+        // IMU 航向数据（用于 GPS 雷达箭头指向）
         attitudeYaw: 0,
         hasImuHeading: false, // true when IMU yaw data has been received
     };
@@ -773,12 +768,7 @@ window.addEventListener('load', () => {
             dataSystemStatus.connectionCount = parseInt(statusData.connection_count);
         }
 
-        // ---- IMU 数据（轨迹计算 / 水平方向） ----
-        if (statusData.accel_ax !== undefined) dataSystemStatus.accelAx = parseFloat(statusData.accel_ax);
-        if (statusData.accel_ay !== undefined) dataSystemStatus.accelAy = parseFloat(statusData.accel_ay);
-        if (statusData.accel_az !== undefined) dataSystemStatus.accelAz = parseFloat(statusData.accel_az);
-        if (statusData.attitude_pitch !== undefined) dataSystemStatus.attitudePitch = parseFloat(statusData.attitude_pitch);
-        if (statusData.attitude_roll !== undefined) dataSystemStatus.attitudeRoll = parseFloat(statusData.attitude_roll);
+        // ---- IMU 航向数据（GPS 雷达箭头方向） ----
         if (statusData.attitude_yaw !== undefined) {
             dataSystemStatus.attitudeYaw = parseFloat(statusData.attitude_yaw);
             dataSystemStatus.hasImuHeading = true; // 标记已收到 IMU 航向数据
