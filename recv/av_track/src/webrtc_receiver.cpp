@@ -69,6 +69,25 @@ void WebRTCReceiver::shutdown() {
     std::cout << "[WebRTC] Shutdown complete" << std::endl;
 }
 
+void WebRTCReceiver::request_keyframe() {
+    // 节流：避免解码停滞时每帧都发 PLI
+    static std::chrono::steady_clock::time_point last = std::chrono::steady_clock::now() - std::chrono::seconds(10);
+    auto now = std::chrono::steady_clock::now();
+    if (now - last < std::chrono::seconds(2)) return;
+    last = now;
+
+    std::shared_ptr<rtc::Track> track;
+    {
+        std::lock_guard<std::mutex> lock(pc_mutex_);
+        track = local_video_track_;
+    }
+
+    if (!track) return;
+
+    bool ok = track->requestKeyframe();
+    std::cout << "[WebRTC] 请求关键帧(PLI): " << (ok ? "已发送" : "失败") << std::endl;
+}
+
 bool WebRTCReceiver::start_receive(const std::string& remote_id) {
     if (remote_id.empty()) {
         std::cerr << "[WebRTC] Cannot start receive: no remote ID specified" << std::endl;

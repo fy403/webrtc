@@ -37,6 +37,10 @@ public:
     void set_on_video_track(TrackCallback cb) { on_video_track_cb_ = cb; }
     void set_on_audio_track(TrackCallback cb) { on_audio_track_cb_ = cb; }
 
+    // 通过 RTCP(PLI) 请求对端发送关键帧。
+    // 弱网/重连后解码器常因缺少 IDR 而永久不出画面，需要主动索取。
+    void request_keyframe();
+
 private:
     Config* config_;
     std::shared_ptr<SignalingClient> signaling_;

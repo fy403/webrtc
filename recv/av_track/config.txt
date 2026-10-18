@@ -1,22 +1,23 @@
-# WebRTC Virtual Camera Receiver Configuration
-# ===========================================
+# WebRTC Receiver Configuration（跨平台：Linux / macOS / Windows）
+# ===================================================================
+# 视频 / 音频输出目标可按平台单独配置，未配置时由程序自动检测选择。
 
 [signaling]
 # Signaling server URL (WebSocket)
-url = ws://119.45.178.251:8000
+url = ws://fy403.cn:8000
 
 [ice]
 # STUN server
 stun_server = stun.l.google.com:19302
 
 # TURN server (optional, required for NAT traversal)
-turn_server = turn:119.45.178.251:3478?transport=udp
+turn_server = turn:tx.fy403.cn:3478?transport=udp
 turn_username = fy403
 turn_password = qwertyuiop
 
 [connection]
 # Remote peer ID (device to connect to)
-remote_id = cam_dfsdf8324n 
+remote_id = cam_dfsdf8324n1234567
 
 # Auto-reconnect on disconnect (true/false)
 auto_reconnect = true
@@ -27,15 +28,40 @@ reconnect_interval_max = 3000
 max_reconnect_attempts = 120
 
 [video]
-# V4L2 loopback device node (e.g., /dev/video10)
-# Leave empty for auto-detection
-video_device = /dev/video10
+# 视频输出目标（留空 = 按平台自动选择）
+#   Linux   : /dev/video10        (v4l2loopback 虚拟摄像头)
+#   macOS   : /tmp/webrtc_camera.fifo   (FIFO，可用 ffplay/OBS 读取)
+#   Windows : \\.\pipe\webrtc_camera    (命名管道)
+#   特殊值  : auto / null（null 表示禁用视频输出）
+video_device =
 
-# Video output format (RGB24 or YUYV)
+# 可选：按平台覆盖（优先级高于 video_device）
+# video_device_linux   = /dev/video10
+# video_device_macos   = /tmp/webrtc_camera.fifo
+# video_device_windows = \\.\pipe\webrtc_camera
+
+# Video output format: RGB24 / BGR24 / YUYV / NV12 / Y4M
+#   Y4M = YUV4MPEG2 容器（自带分辨率头 + YUV420，数据量减半）
+#   macOS/Windows 默认输出目标以 .y4m 结尾，会自动使用 Y4M
 video_format = RGB24
 
+# 固定输出分辨率（0 = 跟随输入）
+# 弱网下对端会动态改变分辨率（如 1920x1080 <-> 640x360），
+# 固定输出尺寸可避免 OBS / ffplay 画面错乱或卡住，推荐显式设置。
+video_width  = 960
+video_height = 540
+
+
+# 仅当输出目标是"普通文件"时生效的大小上限(MB)，超过后停止写入。
+# FIFO / 命名管道是实时的、不落盘，不受此限制（推荐）。
+video_file_max_mb = 1024
+
 [audio]
-# PulseAudio virtual sink name
+# 音频输出目标
+#   Linux  : PulseAudio 虚拟 sink 名称（可作虚拟麦克风）
+#   macOS  : 留空 -> CoreAudio 默认输出设备
+#   Windows: 留空 -> WinMM 默认输出设备
+#   特殊值 : null（禁用音频输出）
 sink_name = webrtc_receiver_sink
 
 # Audio format

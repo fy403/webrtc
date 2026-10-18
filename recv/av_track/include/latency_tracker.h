@@ -13,8 +13,8 @@ enum class LatencyPoint {
     WEBRTC_RECEIVED,      // Data received via WebRTC onTrack
     DECODE_STARTED,       // Decoding started
     DECODE_COMPLETED,     // Frame/packet fully decoded
-    V4L2_WRITTEN,         // Frame written to V4L2 device
-    PULSEAUDIO_WRITTEN    // PCM written to PulseAudio
+    V4L2_WRITTEN,         // 帧写入视频输出后端（Linux: V4L2；其它: FIFO/管道/文件）
+    PULSEAUDIO_WRITTEN    // PCM 写入音频输出后端（Linux: PulseAudio；macOS: CoreAudio；Windows: WinMM）
 };
 
 class LatencyTracker {

@@ -8,7 +8,7 @@
 #include <mutex>
 #include <condition_variable>
 
-#include "pulse_audio_output.h"
+#include "audio_output.h"
 #include "frame_buffer.h"
 #include "latency_tracker.h"
 
@@ -28,8 +28,8 @@ public:
     AudioPipeline(LatencyTracker* tracker = nullptr);
     ~AudioPipeline();
     
-    // Initialize Opus decoder and PA output
-    bool init(PulseAudioOutput* pa_output);
+    // Initialize Opus decoder and audio output (pulseaudio / coreaudio / winmm / null)
+    bool init(AudioOutput* audio_output);
     
     // Cleanup resources
     void cleanup();
@@ -51,7 +51,7 @@ public:
     uint64_t get_packets_received() const { return packets_received_.load(); }
 
 private:
-    PulseAudioOutput* pa_out_;
+    AudioOutput* audio_out_;
     LatencyTracker* tracker_;
     
     // Decoder context
@@ -70,7 +70,7 @@ private:
     // Input queue (RTP packets from WebRTC)
     SafeQueue<AudioRTPPacket> input_queue_;
     
-    // Output buffer (PCM samples ready for PA)
+    // Output buffer (PCM samples ready for playback)
     SafeQueue<std::vector<uint8_t>> pcm_buffer_;
     
     // Statistics
@@ -86,8 +86,11 @@ private:
     // Receive decoded frame from codec
     bool receive_frame(AVFrame* frame);
     
-    // Write PCM data to PulseAudio
+    // Write PCM data to the active audio backend
     bool write_pcm(const uint8_t* data, size_t size);
+
+    // (Re)create resampler for the given input format
+    bool init_resampler(int in_channels, int in_sample_rate, AVSampleFormat in_format);
 };
 
 #endif // AUDIO_PIPELINE_H

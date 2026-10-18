@@ -104,6 +104,7 @@ sudo ldconfig
 ```
 
 **Manual build:**
+
 ```bash
 mkdir build && cd build
 cmake .. -DCMAKE_BUILD_TYPE=Release
@@ -129,13 +130,13 @@ Output binary: `build/webrtc_receiver`
 
 ### Command Line Options
 
-| Option | Description | Default |
-|--------|-------------|---------|
-| `-r, --remote-id ID` | Remote peer ID to connect to | *(required)* |
+| Option                      | Description                    | Default                   |
+| --------------------------- | ------------------------------ | ------------------------- |
+| `-r, --remote-id ID`      | Remote peer ID to connect to   | *(required)*            |
 | `-s, --signaling-url URL` | Signaling server WebSocket URL | `ws://tx.fy403.cn:8000` |
-| `-v, --video-device DEV` | V4L2 loopback device path | `/dev/video10` |
-| `-c, --config FILE` | Configuration file path | `config.txt` |
-| `-h, --help` | Show help message | - |
+| `-v, --video-device DEV`  | V4L2 loopback device path      | `/dev/video10`          |
+| `-c, --config FILE`       | Configuration file path        | `config.txt`            |
+| `-h, --help`              | Show help message              | -                         |
 
 ### Configuration File (`config.txt`)
 
@@ -218,6 +219,9 @@ pactl list sources
 
 ### GStreamer / FFmpeg
 
+> macOS / Windows（无 v4l2loopback）改用 FIFO / 命名管道读取原始帧：
+> `ffplay -f rawvideo -pixel_format rgb24 -video_size 1280x720 -i <视频输出目标>`
+
 ```bash
 # GStreamer capture
 gst-launch-1.0 v4l2src device=/dev/video10 ! videoconvert ! autovideosink
@@ -255,19 +259,35 @@ For sub-100ms E2E latency, ensure:
 1. **Network**: Wired connection preferred over WiFi; <50ms RTT to TURN server
 2. **Sender (av_track)**: Set high bitrate (4-8 Mbps), enable hardware encoding if available
 3. **Receiver (recv)**:
-   - Use `V4L2_PIX_FMT_RGB24` format (fastest conversion)
+   - Use `RGB24` output format (fastest conversion，`video_format` 可配)
    - Keep `config.txt` stats interval ≥1s to avoid overhead
    - Run with high process priority: `nice -n -20 ./webrtc_receiver ...`
 
 ### Troubleshooting
 
+**Problem**: 编译时找不到 FFmpeg / libdatachannel
+
+- Linux: `./install.sh deps && ./install.sh libdatachannel`
+- macOS: `brew install ffmpeg libdatachannel`（注意 Homebrew 前缀会自动加入搜索路径）
+- Windows: 用 vcpkg 安装并设置 `VCPKG_ROOT`，或用 `-DCMAKE_TOOLCHAIN_FILE=...` / `-DFFMPEG_ROOT=...`
+
 **Problem**: "Device busy" when opening /dev/video10
+
 - Solution: Close other apps using the device; check with `lsof /dev/video10`
 
+**Problem**: macOS / Windows 上看不到画面
+
+- 这是正常的：这两个平台默认输出原始帧到 FIFO / 命名管道，需要消费端主动读取
+  （`ffplay -f rawvideo -pixel_format rgb24 -video_size WxH -i <目标>`）
+- 没有读取端时帧会被丢弃，日志会显示 `dropped` 计数增加
+
 **Problem**: PulseAudio connection failed
+
 - Solution: Ensure PulseAudio is running (`pulseaudio --check`); try restarting PA daemon
+- 无 libpulse 时会自动使用 null 后端（不影响视频接收）
 
 **Problem**: High latency (>200ms)
+
 - Solutions:
   1. Check network RTT (ping TURN server)
   2. Reduce resolution on sender side
@@ -275,6 +295,7 @@ For sub-100ms E2E latency, ensure:
   4. Check CPU load (`top` or `htop`)
 
 **Problem**: No video/audio after connection established
+
 - Solutions:
   1. Verify remote device (av_track) is actually sending media
   2. Check ICE connection state in console output
@@ -284,34 +305,64 @@ For sub-100ms E2E latency, ensure:
 
 ```
 recv/
-├── CMakeLists.txt              # Main build configuration
-├── config.txt                  # Default settings
-├── install.sh                  # Installation script
-├── run.sh                      # Startup wrapper
-├── README.md                   # This file
+├── CMakeLists.txt              # 跨平台构建配置（自动选择后端与依赖）
+├── config.txt                  # Default settings（支持按平台覆盖）
+├── install.sh                  # 跨平台安装脚本（自动检测系统）
+├── install.bat                 # Windows 入口（自动调用 Git Bash / WSL）
+├── run.sh                      # 跨平台启动脚本
+├── run.bat                     # Windows 入口
+├── setup_v4l2.sh               # Linux 专用：v4l2loopback 双设备配置 / 重载
+│
+├── scripts/
+│   └── platform.sh             # 平台检测 / 包管理器 / 设备适配公共库
 │
 ├── include/                    # Headers
+│   ├── platform.h              # 平台枚举与默认设备
+│   ├── video_output.h          # 视频输出抽象接口 + 工厂
+│   ├── audio_output.h          # 音频输出抽象接口 + 工厂
+│   ├── file_video_output.h     # FIFO / 管道 / 文件 / stdout / null 后端
+│   ├── v4l2_output.h           # Linux V4L2(v4l2loopback) 后端
+│   ├── pulse_audio_output.h    # Linux PulseAudio 后端
+│   ├── core_audio_output.h     # macOS CoreAudio(AudioQueue) 后端
+│   ├── winmm_audio_output.h    # Windows WinMM(waveOut) 后端
 │   ├── config_parser.h         # Config file parser
 │   ├── signaling_client.h      # WebSocket signaling
 │   ├── webrtc_receiver.h       # Core WebRTC logic
-│   ├── video_pipeline.h        # H264/H265 decode + V4L2 out
-│   ├── audio_pipeline.h        # Opus decode + PA out
-│   ├── v4l2_output.h           # V4L2 device abstraction
-│   ├── pulse_audio_output.h    # PulseAudio wrapper
+│   ├── video_pipeline.h        # H264/H265 decode + 视频输出
+│   ├── audio_pipeline.h        # Opus decode + 音频输出
 │   ├── frame_buffer.h          # Thread-safe queue template
 │   └── latency_tracker.h       # Latency measurement
 │
 └── src/                        # Implementation
     ├── main.cpp                # Entry point & CLI
+    ├── platform.cpp            # 平台检测与默认设备
+    ├── video_output.cpp        # 视频后端工厂 + null 后端
+    ├── file_video_output.cpp   # FIFO/管道/文件输出（全平台）
+    ├── audio_output.cpp        # 音频后端工厂 + null 后端
+    ├── v4l2_output.cpp         # V4L2 ioctl（Linux）
+    ├── pulse_audio_output.cpp  # PA simple API（Linux）
+    ├── core_audio_output.cpp   # AudioQueue（macOS）
+    ├── winmm_audio_output.cpp  # waveOut（Windows）
     ├── config_parser.cpp       # Config parsing logic
     ├── signaling_client.cpp    # WS connection handler
     ├── webrtc_receiver.cpp     # PC management & callbacks
     ├── video_pipeline.cpp      # Video decode thread
     ├── audio_pipeline.cpp      # Audio decode thread
-    ├── v4l2_output.cpp         # V4L2 ioctl operations
-    ├── pulse_audio_output.cpp  # PA simple API calls
     └── latency_tracker.cpp     # Stats calculation
 ```
+
+## 跨平台实现要点
+
+1. **脚本层**：`scripts/platform.sh` 通过 `uname` 识别 `linux / macos / windows`（含 WSL、MSYS/Git Bash），
+   再按 `apt / dnf / yum / pacman / zypper / apk / brew / vcpkg / winget / choco` 自动安装依赖，
+   并按平台准备虚拟设备（v4l2loopback / FIFO / 命名管道）。
+2. **构建层**：`CMakeLists.txt` 依据 `WIN32 / APPLE / UNIX` 选择源文件与系统库
+   （`winmm`、`AudioToolbox`、`libpulse`、`libv4l2`），缺失可选依赖时自动降级而非报错。
+3. **代码层**：`VideoOutputFactory` / `AudioOutputFactory` 在运行时选择后端：
+   Linux 优先 v4l2 + PulseAudio，macOS 用 FIFO + CoreAudio，Windows 用命名管道 + WinMM；
+   任何后端失败都会回退到「文件/null」，保证接收链路不中断。
+4. **配置层**：`config.txt` 支持 `video_device_linux / video_device_macos / video_device_windows`
+   按平台覆盖，`video_device` 留空即自动检测。
 
 ## License
 

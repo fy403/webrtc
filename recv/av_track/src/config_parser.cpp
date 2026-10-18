@@ -92,7 +92,15 @@ Config ConfigParser::load(const std::string& filepath) {
                     config.max_reconnect_attempts = std::stoi(value);
             } else if (current_section == "video") {
                 if (lower_key == "video_device") config.video_device = value;
+                else if (lower_key == "video_device_linux") config.video_device_linux = value;
+                else if (lower_key == "video_device_macos" || lower_key == "video_device_mac")
+                    config.video_device_macos = value;
+                else if (lower_key == "video_device_windows" || lower_key == "video_device_win")
+                    config.video_device_windows = value;
                 else if (lower_key == "video_format") config.video_format = value;
+                else if (lower_key == "video_width") config.video_width = std::stoi(value);
+                else if (lower_key == "video_height") config.video_height = std::stoi(value);
+                else if (lower_key == "video_file_max_mb") config.video_file_max_mb = std::stoi(value);
             } else if (current_section == "audio") {
                 if (lower_key == "sink_name") config.audio.sink_name = value;
                 else if (lower_key == "sample_rate") config.audio.sample_rate = std::stoi(value);
@@ -119,6 +127,8 @@ void ConfigParser::parse_args(int argc, char* argv[], Config& config) {
             config.signaling_url = argv[++i];
         } else if ((arg == "--video-device" || arg == "-v") && i + 1 < argc) {
             config.video_device = argv[++i];
+        } else if ((arg == "--audio-sink" || arg == "-a") && i + 1 < argc) {
+            config.audio.sink_name = argv[++i];
         } else if ((arg == "--config" || arg == "-c") && i + 1 < argc) {
             // Config file already loaded, skip
             ++i;

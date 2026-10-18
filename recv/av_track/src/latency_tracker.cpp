@@ -105,9 +105,9 @@ const char* LatencyTracker::point_name(LatencyPoint p) {
         case LatencyPoint::DECODE_COMPLETED:
             return "Decode_Completed";
         case LatencyPoint::V4L2_WRITTEN:
-            return "V4L2_Written";
+            return "VideoOut_Written";
         case LatencyPoint::PULSEAUDIO_WRITTEN:
-            return "PulseAudio_Written";
+            return "AudioOut_Written";
         default:
             return "Unknown";
     }

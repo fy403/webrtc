@@ -26,8 +26,23 @@ struct Config {
     int max_reconnect_attempts = 120;
     
     // Video output settings
-    std::string video_device = "/dev/video10";  // v4l2loopback device
+    // video_device 留空时按平台自动选择：
+    //   Linux -> v4l2loopback (/dev/videoN)；macOS -> FIFO；Windows -> 命名管道
+    std::string video_device;
+    // 可选：按平台指定（优先级高于 video_device）
+    std::string video_device_linux;
+    std::string video_device_macos;
+    std::string video_device_windows;
     std::string video_format = "RGB24";
+
+    // 固定输出分辨率（0 = 跟随输入）。
+    // 弱网下对端会动态降分辨率，固定输出尺寸可避免消费端(OBS/ffplay)画面错乱。
+    int video_width = 0;
+    int video_height = 0;
+
+    // 普通文件输出目标的大小上限(MB)，0 = 不限。
+    // FIFO/命名管道不落盘，不受此限制。
+    int video_file_max_mb = 1024;
     
     // Audio output settings
     struct {

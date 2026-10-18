@@ -7,10 +7,32 @@
 extern "C" {
 #include <libavutil/opt.h>
 #include <libavutil/channel_layout.h>
+#include <libavutil/version.h>
 }
 
+namespace {
+
+// FFmpeg 5.0 起使用 AVChannelLayout，旧的 channels 字段被移除
+int frame_channels(const AVFrame* frame) {
+#if LIBAVUTIL_VERSION_MAJOR >= 57
+    return frame->ch_layout.nb_channels;
+#else
+    return frame->channels;
+#endif
+}
+
+int context_channels(const AVCodecContext* ctx) {
+#if LIBAVUTIL_VERSION_MAJOR >= 57
+    return ctx->ch_layout.nb_channels;
+#else
+    return ctx->channels;
+#endif
+}
+
+}  // namespace
+
 AudioPipeline::AudioPipeline(LatencyTracker* tracker)
-    : pa_out_(nullptr), tracker_(tracker),
+    : audio_out_(nullptr), tracker_(tracker),
       codec_ctx_(nullptr), swr_ctx_(nullptr),
       target_format_(AV_SAMPLE_FMT_S16) {}
 
@@ -18,8 +40,8 @@ AudioPipeline::~AudioPipeline() {
     cleanup();
 }
 
-bool AudioPipeline::init(PulseAudioOutput* pa_output) {
-    pa_out_ = pa_output;
+bool AudioPipeline::init(AudioOutput* audio_output) {
+    audio_out_ = audio_output;
     
     // Find Opus decoder
     const AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_OPUS);
@@ -153,9 +175,10 @@ void AudioPipeline::decode_loop() {
             std::vector<uint8_t> pcm_data(out_size);
             
             // Setup resampler on first frame or format change
+            int in_channels = frame_channels(decoded_frame);
             if (!swr_ctx_ ||
                 decoded_frame->format != codec_ctx_->sample_fmt ||
-                decoded_frame->channels != codec_ctx_->channels ||
+                in_channels != context_channels(codec_ctx_) ||
                 decoded_frame->sample_rate != codec_ctx_->sample_rate)
             {
                 if (swr_ctx_) {
@@ -163,22 +186,12 @@ void AudioPipeline::decode_loop() {
                     swr_ctx_ = nullptr;
                 }
                 
-                // Initialize resampler
-                swr_ctx_ = swr_alloc_set_opts(
-                    nullptr,
-                    AV_CH_LAYOUT_STEREO,     // Output layout
-                    target_format_,           // Output format
-                    target_sample_rate_,      // Output rate
-                    av_get_default_channel_layout(decoded_frame->channels),  // Input layout
-                    static_cast<AVSampleFormat>(decoded_frame->format),       // Input format
-                    decoded_frame->sample_rate,  // Input rate
-                    0, nullptr
-                );
-                
-                if (swr_ctx_ && swr_init(swr_ctx_) < 0) {
+                // Initialize resampler（兼容 FFmpeg 4.x ~ 8.x 声道布局 API）
+                if (!init_resampler(in_channels,
+                                    decoded_frame->sample_rate,
+                                    static_cast<AVSampleFormat>(decoded_frame->format)))
+                {
                     std::cerr << "[AudioPipeline] Resampler init failed" << std::endl;
-                    swr_free(&swr_ctx_);
-                    swr_ctx_ = nullptr;
                     continue;
                 }
             }
@@ -241,8 +254,56 @@ bool AudioPipeline::receive_frame(AVFrame* frame) {
     return ret == 0;
 }
 
+bool AudioPipeline::init_resampler(int in_channels, int in_sample_rate, AVSampleFormat in_format) {
+    if (swr_ctx_) {
+        swr_free(&swr_ctx_);
+        swr_ctx_ = nullptr;
+    }
+
+#if LIBAVUTIL_VERSION_MAJOR >= 57
+    AVChannelLayout in_layout {};
+    AVChannelLayout out_layout {};
+    av_channel_layout_default(&in_layout, in_channels);
+    av_channel_layout_default(&out_layout, target_channels_);
+
+    int ret = swr_alloc_set_opts2(&swr_ctx_,
+                                  &out_layout, target_format_, target_sample_rate_,
+                                  &in_layout, in_format, in_sample_rate,
+                                  0, nullptr);
+
+    av_channel_layout_uninit(&in_layout);
+    av_channel_layout_uninit(&out_layout);
+
+    if (ret < 0 || !swr_ctx_) {
+        std::cerr << "[AudioPipeline] swr_alloc_set_opts2 failed" << std::endl;
+        return false;
+    }
+#else
+    uint64_t in_layout = av_get_default_channel_layout(in_channels);
+    uint64_t out_layout = (target_channels_ == 1) ? AV_CH_LAYOUT_MONO : AV_CH_LAYOUT_STEREO;
+
+    swr_ctx_ = swr_alloc_set_opts(nullptr,
+                                  out_layout, target_format_, target_sample_rate_,
+                                  in_layout, in_format, in_sample_rate,
+                                  0, nullptr);
+    if (!swr_ctx_) {
+        std::cerr << "[AudioPipeline] swr_alloc_set_opts failed" << std::endl;
+        return false;
+    }
+#endif
+
+    if (swr_init(swr_ctx_) < 0) {
+        std::cerr << "[AudioPipeline] swr_init failed" << std::endl;
+        swr_free(&swr_ctx_);
+        swr_ctx_ = nullptr;
+        return false;
+    }
+
+    return true;
+}
+
 bool AudioPipeline::write_pcm(const uint8_t* data, size_t size) {
-    if (!pa_out_ || !pa_out_->is_open()) return false;
+    if (!audio_out_ || !audio_out_->is_open()) return false;
     
-    return pa_out_->write(data, size);
+    return audio_out_->write(data, size);
 }

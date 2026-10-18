@@ -1,9 +1,11 @@
 /**
  * WebRTC Virtual Camera Receiver
  * ==============================
- * Receives H.264/H.265+Opus streams via WebRTC P2P and outputs to:
- *   - v4l2loopback virtual camera (/dev/videoN)
- *   - PulseAudio virtual microphone sink
+ * Receives H.264/H.265+Opus streams via WebRTC P2P and outputs to a
+ * platform-selected sink (auto detected at runtime):
+ *   - Linux  : v4l2loopback virtual camera (/dev/videoN) + PulseAudio sink
+ *   - macOS  : FIFO raw frames + CoreAudio output device
+ *   - Windows: named pipe raw frames + WinMM output device
  *
  * Usage:
  *   ./webrtc_receiver --remote-id <device_id> [--signaling-url <url>]
@@ -19,14 +21,16 @@
 #include <thread>
 #include <memory>
 #include <random>
+#include <string>
 
 #include "config_parser.h"
 #include "webrtc_receiver.h"
 #include "signaling_client.h"
 #include "video_pipeline.h"
 #include "audio_pipeline.h"
-#include "v4l2_output.h"
-#include "pulse_audio_output.h"
+#include "video_output.h"
+#include "audio_output.h"
+#include "platform.h"
 #include "latency_tracker.h"
 
 // Global flag for graceful shutdown
@@ -49,18 +53,55 @@ void signal_handler(int signal) {
 void print_usage(const char* program_name) {
     std::cout << "Usage: " << program_name << " [OPTIONS]" << std::endl;
     std::cout << std::endl;
+    std::cout << "Platform: " << platform_name() << std::endl;
+    std::cout << "  video: " << video_backend_hint() << std::endl;
+    std::cout << "  audio: " << audio_backend_hint() << std::endl;
+    std::cout << std::endl;
     std::cout << "Options:" << std::endl;
     std::cout << "  -r, --remote-id ID       Remote peer ID (device) to connect to" << std::endl;
     std::cout << "  -s, --signaling-url URL  Signaling server WebSocket URL" << std::endl;
-    std::cout << "  -v, --video-device DEV   V4L2 device path (default: /dev/video10)" << std::endl;
+    std::cout << "  -v, --video-device DEV   Video output target "
+              << "(default: " << default_video_device() << ")" << std::endl;
+    std::cout << "  -a, --audio-sink NAME    Audio output sink "
+              << "(default: " << default_audio_sink() << ")" << std::endl;
     std::cout << "  -c, --config FILE        Config file path (default: config.txt)" << std::endl;
     std::cout << "  -h, --help               Show this help message" << std::endl;
+    std::cout << std::endl;
+    std::cout << "Video device examples:" << std::endl;
+    std::cout << "  Linux   : /dev/video10 | auto | null" << std::endl;
+    std::cout << "  macOS   : /tmp/webrtc_camera.fifo | - (stdout) | null" << std::endl;
+    std::cout << "  Windows : \\\\.\\pipe\\webrtc_camera | frames.raw | null" << std::endl;
     std::cout << std::endl;
     std::cout << "Examples:" << std::endl;
     std::cout << "  " << program_name << " --remote-id ABC123" << std::endl;
     std::cout << "  " << program_name << " -r DEVICE_ID -s ws://localhost:8000" << std::endl;
     std::cout << std::endl;
     std::cout << "Config file format: see config.txt for details" << std::endl;
+}
+
+// 按当前平台选择视频输出目标（支持 config 中的 *_linux / *_macos / *_windows 覆盖）
+std::string resolve_video_device(const Config& config) {
+    std::string device = config.video_device;
+
+    switch (current_platform()) {
+        case PlatformKind::Linux:
+            if (!config.video_device_linux.empty()) device = config.video_device_linux;
+            break;
+        case PlatformKind::MacOS:
+            if (!config.video_device_macos.empty()) device = config.video_device_macos;
+            break;
+        case PlatformKind::Windows:
+            if (!config.video_device_windows.empty()) device = config.video_device_windows;
+            break;
+        default:
+            break;
+    }
+
+    if (device.empty()) {
+        device = default_video_device();
+    }
+
+    return device;
 }
 
 // Generate a random local ID for signaling
@@ -80,8 +121,8 @@ std::string generate_local_id(size_t length = 8) {
 
 int main(int argc, char* argv[]) {
     std::cout << "╔════════════════════════════════════════════╗" << std::endl;
-    std::cout << "║  WebRTC Virtual Camera Receiver v1.0      ║" << std::endl;
-    std::cout << "║  Ubuntu/Linux Platform                    ║" << std::endl;
+    std::cout << "║  WebRTC Virtual Camera Receiver v1.1      ║" << std::endl;
+    std::cout << "║  Platform: " << platform_name() << std::endl;
     std::cout << "╚════════════════════════════════════════════╝" << std::endl;
     std::cout << std::endl;
 
@@ -125,8 +166,8 @@ int main(int argc, char* argv[]) {
     std::cout << "├─────────────────────────────────────────────┤" << std::endl;
     std::cout << "│ Signaling URL: " << config.signaling_url << std::endl;
     std::cout << "│ Remote ID:     " << (config.remote_id.empty() ? "<not set>" : config.remote_id) << std::endl;
-    std::cout << "│ Video Device:  " << config.video_device << std::endl;
-    std::cout << "│ PA Sink:       " << config.audio.sink_name << std::endl;
+    std::cout << "│ Video Device:  " << resolve_video_device(config) << std::endl;
+    std::cout << "│ Audio Sink:    " << (config.audio.sink_name.empty() ? std::string("<default>") : config.audio.sink_name) << std::endl;
     std::cout << "│ Auto Reconnect:" << (config.auto_reconnect ? "ON" : "OFF") << std::endl;
     std::cout << "└─────────────────────────────────────────────┘" << std::endl;
     std::cout << std::endl;
@@ -146,30 +187,37 @@ int main(int argc, char* argv[]) {
         LatencyTracker tracker;
         tracker.set_enabled(config.enable_latency_tracking);
 
-        // 2. V4L2 output (virtual camera)
-        V4LOutput v4l2_out;
-        if (!v4l2_out.open(config.video_device)) {
-            std::cerr << "[Main] Warning: Failed to open V4L2 device: " 
-                      << config.video_device << std::endl;
-            std::cerr << "[Main] Make sure v4l2loopback module is loaded:" << std::endl;
-            std::cerr << "[Main]   sudo modprobe v4l2loopback video_nr=10 exclusive_caps=1" << std::endl;
+        // 2. Video output (按平台自动选择后端：v4l2 / fifo / pipe / file / null)
+        VideoPixelFormat video_format =
+            video_pixel_format_from_name(config.video_format, VideoPixelFormat::RGB24);
+
+        std::unique_ptr<VideoOutput> video_out =
+            VideoOutputFactory::create(resolve_video_device(config), video_format,
+                                       config.video_file_max_mb);
+
+        if (!video_out->is_open()) {
+            std::cerr << "[Main] Warning: Video output unavailable (backend="
+                      << video_out->backend_name() << ")" << std::endl;
+            std::cerr << "[Main]   " << video_backend_hint() << std::endl;
             std::cerr << "[Main] Video output will be disabled." << std::endl;
         } else {
-            std::cout <<("[Main] V4L2 device ready: " + config.video_device) << std::endl;
+            std::cout << "[Main] Video output ready: " << video_out->get_device_path()
+                      << " (backend=" << video_out->backend_name()
+                      << ", format=" << video_pixel_format_name(video_format) << ")" << std::endl;
         }
 
-        // 3. PulseAudio output (virtual microphone)
-        PulseAudioOutput pa_out;
-        if (!pa_out.open(config.audio.sink_name, 
-                         config.audio.sample_rate, 
-                         config.audio.channels))
-        {
-            std::cerr << "[Main] Warning: Failed to connect to PulseAudio" << std::endl;
-            std::cerr << "[Main] Make sure PulseAudio is running:" << std::endl;
-            std::cerr << "[Main]   pactl load-module module-virtual-sink" << std::endl;
+        // 3. Audio output (pulseaudio / coreaudio / winmm / null)
+        std::unique_ptr<AudioOutput> audio_out = AudioOutputFactory::create(
+            config.audio.sink_name, config.audio.sample_rate, config.audio.channels);
+
+        if (!audio_out->is_open()) {
+            std::cerr << "[Main] Warning: Audio output unavailable" << std::endl;
+            std::cerr << "[Main]   " << audio_backend_hint() << std::endl;
             std::cerr << "[Main] Audio output will be disabled." << std::endl;
         } else {
-            std::cout << ("[Main] PulseAudio connected: " + config.audio.sink_name) << std::endl;
+            std::cout << "[Main] Audio output ready (backend=" << audio_out->backend_name()
+                      << ", " << audio_out->get_sample_rate() << "Hz, "
+                      << audio_out->get_channels() << "ch)" << std::endl;
         }
 
         // 4. Signaling client
@@ -177,8 +225,10 @@ int main(int argc, char* argv[]) {
         
         // 5. Video pipeline
         VideoPipeline video_pipe(&tracker);
-        if (v4l2_out.is_open()) {
-            if (!video_pipe.init(&v4l2_out)) {
+        if (video_out->is_open()) {
+            // 弱网下对端分辨率会变动：可配置固定输出尺寸（0 = 跟随输入）
+            video_pipe.set_output_size(config.video_width, config.video_height);
+            if (!video_pipe.init(video_out.get(), "h264", video_format)) {
                 std::cerr << "[Main] Failed to initialize video pipeline" << std::endl;
             } else {
                 video_pipe.start();
@@ -188,8 +238,8 @@ int main(int argc, char* argv[]) {
 
         // 6. Audio pipeline
         AudioPipeline audio_pipe(&tracker);
-        if (pa_out.is_open()) {
-            if (!audio_pipe.init(&pa_out)) {
+        if (audio_out->is_open()) {
+            if (!audio_pipe.init(audio_out.get())) {
                 std::cerr << "[Main] Failed to initialize audio pipeline" << std::endl;
             } else {
                 audio_pipe.start();
@@ -199,6 +249,10 @@ int main(int argc, char* argv[]) {
 
         // 7. WebRTC receiver (connects everything together)
         WebRTCReceiver receiver(&config);
+
+        // 解码停滞 -> 通过 RTCP(PLI) 请求对端关键帧
+        // （弱网/重连后常缺少 IDR，会导致解码器永久不出画面）
+        video_pipe.set_stall_callback([&receiver]() { receiver.request_keyframe(); });
         
         // Set up track callbacks to feed pipelines
         // CRITICAL: Use onFrame (not onMessage) because:
@@ -264,12 +318,24 @@ int main(int argc, char* argv[]) {
             if (config.enable_latency_tracking && 
                 ++stats_counter >= static_cast<int>(config.stats_interval * 10))
             {
-                tracker.print_stats(config.stats_interval);
                 stats_counter = 0;
-                
+
+                // 分层计数：一眼定位卡在 RTP 接收 / 解码 / 输出 哪一环
+                std::cout << "[Stats] video: rtp=" << vid_msg_count.load()
+                          << " decoded=" << video_pipe.get_frames_decoded()
+                          << " corrupt=" << video_pipe.get_frames_corrupt()
+                          << " dropped=" << video_pipe.get_frames_dropped()
+                          << " written=" << video_out->get_frames_written()
+                          << " out_dropped=" << video_out->get_frames_dropped()
+                          << " | audio: rtp=" << aud_msg_count.load()
+                          << " bytes=" << audio_out->get_bytes_written()
+                          << std::endl;
+
                 // Update counters in tracker for display
                 tracker.video_frames_.store(video_pipe.get_frames_decoded());
                 tracker.audio_packets_.store(audio_pipe.get_packets_received());
+
+                tracker.print_stats(config.stats_interval);
             }
         }
 
@@ -280,19 +346,23 @@ int main(int argc, char* argv[]) {
         video_pipe.stop();
         audio_pipe.stop();
         
-        v4l2_out.close();
-        pa_out.close();
+        video_out->close();
+        audio_out->close();
 
         std::cout << "[Main] Cleanup complete." << std::endl;
         
         // Print final statistics
         std::cout << std::endl;
         std::cout << "══════ FINAL STATISTICS ══════" << std::endl;
+        std::cout << "Platform:             " << platform_name() << std::endl;
+        std::cout << "Video backend:        " << video_out->backend_name() << std::endl;
+        std::cout << "Audio backend:        " << audio_out->backend_name() << std::endl;
         std::cout << "Video frames decoded: " << video_pipe.get_frames_decoded() << std::endl;
         std::cout << "Video frames dropped: " << video_pipe.get_frames_dropped() << std::endl;
         std::cout << "Audio samples played: " << audio_pipe.get_samples_played() << std::endl;
-        std::cout << "V4L2 frames written: " << v4l2_out.get_frames_written() << std::endl;
-        std::cout << "PA bytes written:     " << pa_out.get_bytes_written() << std::endl;
+        std::cout << "Video frames written: " << video_out->get_frames_written()
+                  << " (dropped: " << video_out->get_frames_dropped() << ")" << std::endl;
+        std::cout << "Audio bytes written:  " << audio_out->get_bytes_written() << std::endl;
         std::cout << "══════════════════════════════" << std::endl;
 
     } catch (const std::exception& e) {
