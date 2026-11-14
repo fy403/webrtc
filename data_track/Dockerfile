@@ -16,6 +16,11 @@ COPY CMakeLists.txt ./
 # Copy entrypoint script
 COPY docker-entrypoint.sh ./
 
+# BLE 串口通过 GDBus (BlueZ) 实现，需要 glib/gio 开发头文件
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends libglib2.0-dev && \
+    rm -rf /var/lib/apt/lists/*
+
 # Build the application
 RUN mkdir -p build && \
     cd build && \

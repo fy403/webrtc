@@ -170,6 +170,11 @@ int main(int argc, char **argv) {
             std::string key = "crsfNeutralPwm_" + std::to_string(i + 1);
             mcfg.crsf_neutral_pwm[i] = static_cast<uint16_t>(g_config->getAsInt(key, 1500));
         }
+        // BLE 串口参数（usbDevice=ble:AA:BB:CC:DD:EE:FF 时有效）
+        mcfg.ble_mtu = g_config->getAsInt("bleMtu", 256);
+        mcfg.ble_write_interval_ms = g_config->getAsInt("bleWriteIntervalMs", 10);
+        mcfg.ble_auth_code = g_config->get("bleAuthCode", "XRTC");
+        mcfg.ble_device_name = g_config->get("bleDeviceName", "");
         // PWM 前后/左右中位值
         mcfg.pwm_front_back_neutral_pwm = static_cast<uint16_t>(g_config->getAsInt("pwmFrontBackNeutralPwm", 1500));
         mcfg.pwm_left_right_neutral_pwm = static_cast<uint16_t>(g_config->getAsInt("pwmLeftRightNeutralPwm", 1500));

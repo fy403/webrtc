@@ -8,7 +8,11 @@ CRSFDriver::CRSFDriver(const MotorControllerConfig& config) {
         neutral_pwm_[i] = config.crsf_neutral_pwm[i];
     }
 
-    transport_ = std::make_shared<CRSFTransport>(config.motor_driver_port);
+    transport_ = std::make_shared<CRSFTransport>(config.motor_driver_port,
+                                                  config.ble_mtu,
+                                                  config.ble_write_interval_ms,
+                                                  config.ble_auth_code,
+                                                  config.ble_device_name);
     if (!transport_->connect()) {
         throw std::runtime_error("Failed to connect CRSF transport");
     }
@@ -18,6 +22,7 @@ CRSFDriver::CRSFDriver(const MotorControllerConfig& config) {
         transport_->setChannelPWM(static_cast<uint8_t>(i), neutral_pwm_[i]);
         last_pwm_[i] = neutral_pwm_[i];
     }
+    transport_->frameReady();   // BLE 下立即下发中位帧，不必等心跳
     std::cout << "CRSF 驱动初始化完成（16通道直通）" << std::endl;
 }
 
@@ -28,6 +33,7 @@ void CRSFDriver::applyControl(const RCProtocolV2::ControlFrame& control_frame) {
         last_pwm_[i] = static_cast<uint16_t>(control_frame.channels[i]);
         transport_->setChannelPWM(static_cast<uint8_t>(i), last_pwm_[i]);
     }
+    transport_->frameReady();   // 16 通道写完后整帧立即下发
 }
 
 void CRSFDriver::stopAll() {
@@ -35,6 +41,7 @@ void CRSFDriver::stopAll() {
         transport_->setChannelPWM(static_cast<uint8_t>(i), neutral_pwm_[i]);
         last_pwm_[i] = neutral_pwm_[i];
     }
+    transport_->frameReady();   // 失控保护：中位帧要立刻送达
 }
 
 void CRSFDriver::printStatus() {

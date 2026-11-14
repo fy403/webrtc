@@ -424,7 +424,7 @@ motorDriverType=crsf              # 电机驱动类型：crsf / pwm / dummy(调�
 # 写法：把上面 usbDevice 的值改成 ble（只保留一行 usbDevice）
 # bleAuthCode=XRTC                 # 授权码，默认 XRTC；留空则按 xrtc/crsf 宽松匹配
 # bleDeviceName=XRTC-CRSF          # 可选：进一步限定设备名
-# bleMtu=23                        # 期望 ATT MTU，默认 23（20 字节分片）
+# bleMtu=256                       # 期望 ATT MTU，默认 256（一帧一片，对齐 App）
 # bleWriteIntervalMs=10            # 两次 GATT 写的最小间隔（毫秒）
 
 # =============================================================================

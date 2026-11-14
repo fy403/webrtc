@@ -7,6 +7,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # Find pkg-config
 find_package(PkgConfig REQUIRED)
 
+# BlueZ GATT（BLE 串口）通过 GDBus 访问；缺库时只禁用 BLE，有线串口仍可构建
+pkg_check_modules(GLIB2 QUIET IMPORTED_TARGET glib-2.0 gio-unix-2.0)
+
 # Find libdatachannel
 find_library(LIBDATACHANNEL_LIBRARY
         NAMES datachannel
@@ -27,6 +30,7 @@ message(STATUS "Found libdatachannel library: ${LIBDATACHANNEL_LIBRARY}")
 # Add executable
 add_executable(webrtc_publisher
         src/4g_tty.cpp
+        src/ble_serial_port.cpp
         src/config_parser.cpp
         src/cpu_monitor.cpp
         src/gsm_monitor.cpp
@@ -64,3 +68,11 @@ target_link_libraries(webrtc_publisher
 
 # C++17 is already set globally, but you can also set it per target
 target_compile_features(webrtc_publisher PRIVATE cxx_std_17)
+
+if(GLIB2_FOUND)
+    message(STATUS "GLib/GDBus found: BLE serial (BlueZ NUS) enabled")
+    target_compile_definitions(webrtc_publisher PRIVATE HAVE_GLIB=1)
+    target_link_libraries(webrtc_publisher PkgConfig::GLIB2)
+else()
+    message(WARNING "glib-2.0/gio-unix-2.0 not found: BLE 串口已禁用，请安装 libglib2.0-dev 后重新构建")
+endif()
