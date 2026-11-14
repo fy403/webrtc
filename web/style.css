@@ -1036,6 +1036,17 @@ body.privacy-mode .privacy-mask-text::after {
 .signal-bar:nth-child(4) { height: 14px; }
 .signal-bar:nth-child(5) { height: 17px; }
 
+/* 系统状态面板：车端网络信号三格阶梯（绿=优质 / 黄=中等 / 红=差，由 data_rtc.js 按等级着色） */
+.signal-status .signal-indicator {
+    height: 14px;
+    margin: 0 0 0 8px;
+    gap: 3px;
+}
+.signal-status .signal-bar { width: 4px; }
+.signal-status .signal-bar:nth-child(1) { height: 5px; }
+.signal-status .signal-bar:nth-child(2) { height: 9px; }
+.signal-status .signal-bar:nth-child(3) { height: 14px; }
+
 .signal-info {
     display: flex;
     align-items: center;

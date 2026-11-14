@@ -227,7 +227,7 @@
                     <!-- 右下角 - 系统状态显示面板 -->
                     <div class="system-status-panel">
                         <!-- CPU -->
-                        <div class="status-item cpu-status">
+                        <div class="status-item cpu-status" style="display:none">
                             <div class="status-icon-circle">
                                 <svg class="status-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                                     stroke-width="2">
@@ -248,7 +248,7 @@
 
 
                         <!-- Memory -->
-                        <div class="status-item memory-status">
+                        <div class="status-item memory-status" style="display:none">
                             <div class="status-icon-circle">
                                 <svg class="status-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                                     stroke-width="2">
@@ -267,7 +267,7 @@
                         </div>
 
                         <!-- Battery -->
-                        <div class="status-item battery-status" style="display:none">
+                        <div class="status-item battery-status">
                             <div class="status-icon-circle">
                                 <svg class="status-item-icon" id="batteryChargeIcon" viewBox="0 0 24 24" fill="none"
                                     stroke="currentColor" stroke-width="2" style="display:none">
@@ -285,6 +285,27 @@
                             </div>
                             <div class="status-item-bar">
                                 <div class="status-item-progress" id="batteryBar"></div>
+                            </div>
+                        </div>
+
+                        <!-- 车端网络信号强度（WiFi / 蜂窝，三格阶梯） -->
+                        <div class="status-item signal-status">
+                            <div class="status-icon-circle">
+                                <svg class="status-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                    stroke-width="2">
+                                    <line x1="4" y1="20" x2="4" y2="16" />
+                                    <line x1="10" y1="20" x2="10" y2="12" />
+                                    <line x1="16" y1="20" x2="16" y2="8" />
+                                </svg>
+                            </div>
+                            <div class="status-item-content">
+                                <div class="status-item-label">SIGNAL</div>
+                                <div class="status-item-value" id="signalValue">-- dBm</div>
+                            </div>
+                            <div class="signal-indicator" id="signalIndicator">
+                                <div class="signal-bar"></div>
+                                <div class="signal-bar"></div>
+                                <div class="signal-bar"></div>
                             </div>
                         </div>
 
@@ -382,10 +403,10 @@
                             </div>
                         </div>
 
-                        <div class="last-update">
+                        <div class="last-update" style="display:none">
                             <div class="hint">同步时间: <span id="lastUpdate">--</span></div>
                         </div>
-                        <div class="last-update">
+                        <div class="last-update" style="display:none">
                             <div class="hint">油门比例: <span id="throttleLimitIndicator">UNLIMITED</span></div>
                         </div>
                     </div>

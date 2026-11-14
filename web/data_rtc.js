@@ -206,6 +206,8 @@ window.addEventListener('load', () => {
         txSpeedUnit: document.getElementById('txSpeedUnit'),
         rxSpeedUnit: document.getElementById('rxSpeedUnit'),
         cpuValue: document.getElementById('cpuValue'),
+        signalValue: document.getElementById('signalValue'),
+        signalBars: document.querySelectorAll('#signalIndicator .signal-bar'),
         lastUpdate: document.getElementById('lastUpdate'),
         speedValue: document.getElementById('speedValue'),
         throttleLimitIndicator: document.getElementById('throttleLimitIndicator'),
@@ -233,6 +235,11 @@ window.addEventListener('load', () => {
         batteryLevel: -1, // 电量百分比 (-1 表示未收到)
         batteryCharging: false, // 是否充电中
         batteryReceived: false, // 是否已收到过电池数据
+        // 车端网络信号强度
+        signalType: 'none', // wifi / cellular / none
+        signalDbm: -999,    // 无效值 -999
+        signalValid: false,
+        signalLevel: 0,     // 0=无 1=差(红) 2=中等(黄) 3=优质(绿)
         // GPS data
         gpsLatitude: 0,
         gpsLongitude: 0,
@@ -245,6 +252,11 @@ window.addEventListener('load', () => {
         attitudeYaw: 0,
         hasImuHeading: false, // true when IMU yaw data has been received
     };
+
+    // 右下角系统状态面板默认只展示：电量 / 信号强度 / 连接数。
+    // CPU、MEM 与「同步时间 / 油门比例」提示行在 index.html 里默认 display:none；
+    // 设为 true 可恢复 CPU/MEM 的面板更新（提示行需同时去掉对应 style）。
+    const SHOW_CPU_MEM = false;
 
     let uiSpeed = 0;
     let lastSentState = {
@@ -596,6 +608,38 @@ window.addEventListener('load', () => {
         if (dataElements.lastUpdate) dataElements.lastUpdate.textContent = lastUpdate ? lastUpdate.toLocaleTimeString() : '--';
     }
 
+    /** 0=无 1=差(红) 2=中等(黄) 3=优质(绿)；阈值与 Android 接收端保持一致 */
+    function dataSignalLevel(type, dbm) {
+        if (!(dbm > -140 && dbm < -20)) return 0;
+        if (type === 'wifi') {
+            if (dbm >= -60) return 3;
+            if (dbm >= -75) return 2;
+            return 1;
+        }
+        if (dbm >= -90) return 3;
+        if (dbm >= -105) return 2;
+        return 1;
+    }
+
+    /** 三格阶梯 + dBm 数值：绿=优质 / 黄=中等 / 红=差 */
+    function updateSignalPanel() {
+        const lv = dataSystemStatus.signalLevel;
+        const colors = ['rgba(255,255,255,0.35)', '#ff1744', '#ff8c00', '#00c853'];
+        const color = colors[lv] || colors[0];
+        const bars = dataElements.signalBars || [];
+        bars.forEach((bar, i) => {
+            const on = i < lv;
+            bar.style.backgroundColor = on ? color : 'rgba(255,255,255,0.25)';
+            bar.style.boxShadow = on ? `0 0 6px ${color}` : 'none';
+        });
+        if (!dataElements.signalValue) return;
+        const prefix = dataSystemStatus.signalType === 'cellular' ? '移动 '
+            : (dataSystemStatus.signalType === 'wifi' ? 'Wifi ' : '');
+        dataElements.signalValue.textContent = dataSystemStatus.signalValid
+            ? `${prefix}${dataSystemStatus.signalDbm} dBm` : '-- dBm';
+        dataElements.signalValue.style.color = lv > 0 ? color : '';
+    }
+
     function updateSystemStatusPanel() {
         const {
             cpuUsage,
@@ -604,46 +648,48 @@ window.addEventListener('load', () => {
             connectionCount
         } = dataSystemStatus;
 
-        // 更新CPU状态 - 显示百分比数值
-        updateStatusItem('cpu', cpuUsage, cpuUsage, '%', 80);
-
-        // 更新内存状态 - 超过1024MB显示GB
-        const memPercent = memTotal > 0 ? (memUsed / memTotal) * 100 : 0;
-        let memValueText = '0 MB';
-        if (memUsed > 0) {
-            if (memUsed >= 1024) {
-                memValueText = `${(memUsed / 1024).toFixed(2)} GB`;
-            } else {
-                memValueText = `${memUsed} MB`;
+        // CPU / MEM 默认不展示；数据仍照常解析，打开 SHOW_CPU_MEM 即可恢复
+        if (SHOW_CPU_MEM) {
+            updateStatusItem('cpu', cpuUsage, cpuUsage, '%', 80);
+            const memPercent = memTotal > 0 ? (memUsed / memTotal) * 100 : 0;
+            let memValueText = '0 MB';
+            if (memUsed > 0) {
+                if (memUsed >= 1024) {
+                    memValueText = `${(memUsed / 1024).toFixed(2)} GB`;
+                } else {
+                    memValueText = `${memUsed} MB`;
+                }
             }
+            updateStatusItem('mem', memPercent, memValueText, 90);
         }
-        updateStatusItem('mem', memPercent, memValueText, 90);
 
-        // 更新连接数
+        // 连接数常驻显示（含 0，表示当前未连接）
         const connCountElement = document.getElementById('connCount');
         const connStatusItem = connCountElement?.closest('.status-item');
         if (connCountElement) {
             connCountElement.textContent = connectionCount || 0;
         }
         if (connStatusItem) {
-            connStatusItem.style.display = (connectionCount > 0) ? '' : 'none';
+            connStatusItem.style.display = '';
         }
 
         // 更新电池状态（电量百分比 + 充电图标）
         updateBatteryPanel();
+
+        // 更新车端网络信号强度（三格阶梯 + dBm）
+        updateSignalPanel();
     }
 
     function updateBatteryPanel() {
-        if (!dataSystemStatus.batteryReceived) return; // 未收到过电池数据则不显示
+        // 电量项常驻显示；未收到车端电池数据时保持 "--%" 占位
+        const batteryItem = dataElements.batteryValue?.closest('.status-item');
+        if (batteryItem) batteryItem.style.display = '';
+        if (!dataSystemStatus.batteryReceived) return;
 
         const {
             batteryLevel,
             batteryCharging
         } = dataSystemStatus;
-        const batteryItem = dataElements.batteryValue?.closest('.status-item');
-
-        // 显示电池块
-        if (batteryItem) batteryItem.style.display = '';
 
         // 电量数值
         if (dataElements.batteryValue) {
@@ -767,6 +813,24 @@ window.addEventListener('load', () => {
         if (statusData.connection_count !== undefined) {
             dataSystemStatus.connectionCount = parseInt(statusData.connection_count);
         }
+
+        // 车端网络信号：Android 发送端上报 dBm；C++ 车载端上报 AT+CSQ（"20,99" → -113 + 2*20）
+        // 每帧重置，避免旧端不发该字段时残留过期强度
+        dataSystemStatus.signalType = 'none';
+        dataSystemStatus.signalDbm = -999;
+        if (statusData.signal_type !== undefined) {
+            dataSystemStatus.signalType = String(statusData.signal_type);
+        }
+        if (statusData.signal_dbm !== undefined) {
+            const dbm = parseInt(statusData.signal_dbm);
+            dataSystemStatus.signalDbm = Number.isFinite(dbm) ? dbm : -999;
+        } else if (statusData['4g_signal'] !== undefined) {
+            const csq = parseInt(String(statusData['4g_signal']).split(',')[0]);
+            dataSystemStatus.signalDbm = (csq >= 0 && csq <= 31) ? (-113 + 2 * csq) : -999;
+            dataSystemStatus.signalType = 'cellular';
+        }
+        dataSystemStatus.signalValid = dataSystemStatus.signalDbm > -140 && dataSystemStatus.signalDbm < -20;
+        dataSystemStatus.signalLevel = dataSignalLevel(dataSystemStatus.signalType, dataSystemStatus.signalDbm);
 
         // ---- IMU 航向数据（GPS 雷达箭头方向） ----
         if (statusData.attitude_yaw !== undefined) {
