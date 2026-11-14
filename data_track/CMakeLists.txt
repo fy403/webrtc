@@ -29,13 +29,12 @@ message(STATUS "Found libdatachannel library: ${LIBDATACHANNEL_LIBRARY}")
 
 # Add executable
 add_executable(webrtc_publisher
-        src/4g_tty.cpp
         src/ble_serial_port.cpp
         src/config_parser.cpp
         src/cpu_monitor.cpp
-        src/gsm_monitor.cpp
         src/main.cpp
         src/network_monitor.cpp
+        src/signal_monitor.cpp
         src/rc_client.cpp
         src/service_monitor.cpp
         src/motor_controller.cpp

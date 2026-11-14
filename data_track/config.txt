@@ -66,10 +66,10 @@ motorDriverType=crsf               # 电机驱动类型：crsf / pwm / dummy(调
 # pwmProtoTurnIdx=1               # 左右转向对应的协议通道索引（默认1，即frame.channels[1]）
 
 # =============================================================================
-# GSM Module Configuration (4G模块回传元数据配置)
+# 网络信号强度：由 SignalMonitor 通过通用 Linux 接口（/proc/net/route、
+# /proc/net/wireless、ModemManager）异步采集，无视底层硬件型号，无需配置串口。
+# 旧 gsmPort / gsmBaudrate 已废弃，保留在配置文件中也不会被读取。
 # =============================================================================
-# gsmPort=/dev/ttyACM0              # 4G模块串口设备
-# gsmBaudrate=115200                # 4G模块波特率
 
 # =============================================================================
 # GPS Module Configuration (GPS模块配置) 必须支持NMEA协议
