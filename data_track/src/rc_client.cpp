@@ -147,7 +147,8 @@ void RCClient::sendSystemStatus() {
     double mem_total_mb = 0.0, mem_used_mb = 0.0, mem_free_mb = 0.0, mem_usage = 0.0;
     system_monitor_.getNetworkStats(rx_speed, tx_speed);
     system_monitor_.getMemoryInfo(mem_total_mb, mem_used_mb, mem_free_mb, mem_usage);
-    std::cout << "[SystemStatus] 网络监控: RX=" << rx_speed << " Mbps, TX=" << tx_speed << " Mbps" << std::endl;
+    std::cout << "[SystemStatus] 网络监控: RX=" << (rx_speed / 1000000.0)
+              << " Mbps, TX=" << (tx_speed / 1000000.0) << " Mbps" << std::endl;
     std::cout << "[SystemStatus] 内存监控: 总量=" << mem_total_mb << " MB, 使用=" << mem_used_mb << " MB, 利用率=" << 
         mem_usage << "%" << std::endl;
 
@@ -194,9 +195,10 @@ void RCClient::sendSystemStatus() {
     // 连接信息
     statusData["connection_count"] = std::to_string(getDataChannelCount());
 
-    // 网络信息
-    statusData["rx_speed"] = std::to_string(static_cast<uint16_t>(rx_speed * 100));
-    statusData["tx_speed"] = std::to_string(static_cast<uint16_t>(tx_speed * 100));
+    // 网络信息：单位 bit/s，与 Android 发送端 rx_speed/tx_speed 一致（网页按 /1000 显示 Kbps）。
+    // 旧实现用 uint16_t(rx_speed * 100)，KB/s 单位错误且超过 65535 会回绕成很小的数。
+    statusData["rx_speed"] = std::to_string(static_cast<uint64_t>(rx_speed > 0 ? rx_speed : 0));
+    statusData["tx_speed"] = std::to_string(static_cast<uint64_t>(tx_speed > 0 ? tx_speed : 0));
 
     // CPU信息
     statusData["cpu_usage"] = std::to_string(static_cast<uint16_t>(cpu_info.total_usage * 100));
