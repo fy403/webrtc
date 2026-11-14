@@ -629,8 +629,12 @@ window.addEventListener('load', () => {
             dc.onopen = () => {
                 log(`[${options.label}] DataChannel 已打开 (${dc.label || 'unnamed'})`, 'ok');
                 setConn('connected', 'CONNECTED');
+                if (options.onDataChannelOpen) options.onDataChannelOpen(dc, id);
             };
-            dc.onclose = () => log(`[${options.label}] DataChannel 关闭 (${dc.label || 'unnamed'})`, 'warn');
+            dc.onclose = () => {
+                log(`[${options.label}] DataChannel 关闭 (${dc.label || 'unnamed'})`, 'warn');
+                if (options.onDataChannelClose) options.onDataChannelClose(dc, id);
+            };
             dc.onerror = () => log(`[${options.label}] DataChannel 错误`, 'error');
             dc.onmessage = (ev) => {
                 if (options.onMessage) options.onMessage(ev.data, dc, id);
@@ -711,6 +715,9 @@ window.addEventListener('load', () => {
                     if (dc.readyState === 'open') dc.send(data);
                 });
             },
+            hasOpenChannel() {
+                return Object.values(dcMap).some((dc) => dc.readyState === 'open');
+            },
         };
     }
 
@@ -746,6 +753,8 @@ window.addEventListener('load', () => {
                 log(`[VIDEO] 收到消息: ${msg && msg.type ? msg.type : JSON.stringify(msg).slice(0, 60)}`);
             }
         },
+        onDataChannelOpen: () => startGpsSim(),
+        onDataChannelClose: () => stopGpsSimIfIdle(),
     });
 
     // ==================== 控制链路（接收 RC 控制帧） ====================
@@ -782,7 +791,162 @@ window.addEventListener('load', () => {
             if (frame.msgType === 0x02) return; // 心跳帧
             handleControlFrame(frame);
         },
+        onDataChannelOpen: () => startGpsSim(),
+        onDataChannelClose: () => stopGpsSimIfIdle(),
     });
+
+    // ==================== 模拟 GPS（圆环轨迹 + 卫星数） ====================
+    /*
+     * 用途：联调接收端的地图面板 / 蓝色轨迹 / 顶部卫星数。
+     * 字段与 Android 发送端 SignalControlManager.sendSystemStatus() 对齐，
+     * 接收端 ReceiverControlManager.handleTelemetryMessage() 按 type==='system_status' 解析。
+     * 注意：坐标是本页本地算出来的圆环轨迹，不是浏览器定位。
+     */
+    const GPS_SIM_DEG_PER_M = 1 / 111320;
+    const GPS_SIM_INPUT_IDS = ['gpsCenterLat', 'gpsCenterLon', 'gpsRadiusM', 'gpsSatellites', 'gpsPeriodMs', 'gpsSpeedKmh'];
+
+    const gpsSim = {
+        timer: null,
+        angle: 0,
+        enabled: false,
+    };
+
+    function gpsSimReadUi() {
+        const num = (id, def) => {
+            const node = el(id);
+            const v = parseFloat(node ? node.value : '');
+            return isNaN(v) ? def : v;
+        };
+        return {
+            centerLat: num('gpsCenterLat', 31.2304),
+            centerLon: num('gpsCenterLon', 121.4737),
+            radiusM: Math.max(5, num('gpsRadiusM', 90)),
+            satellites: Math.max(0, Math.round(num('gpsSatellites', 12))),
+            periodMs: Math.max(200, Math.round(num('gpsPeriodMs', 1000))),
+            speedKmh: Math.max(0, num('gpsSpeedKmh', 36)),
+        };
+    }
+
+    /** 沿圆环前进一步，返回当前模拟位置与航向 */
+    function gpsSimStep(cfg) {
+        // 每拍走过的距离 = 速度 × 间隔，据此反推角度增量：
+        // 这样上报的 gps_speed_kmh 和轨迹实际推进速度是自洽的，改半径/速度/间隔都不会脱节
+        const stepM = (cfg.speedKmh / 3.6) * (cfg.periodMs / 1000);
+        const circumference = 2 * Math.PI * cfg.radiusM;
+        const stepDeg = 360 * (stepM / Math.max(1, circumference));
+        gpsSim.angle = (gpsSim.angle + stepDeg) % 360;
+        const rad = gpsSim.angle * Math.PI / 180;
+        const rDeg = cfg.radiusM * GPS_SIM_DEG_PER_M;
+        /*
+         * 航向必须由轨迹求导得出，不能直接用参数角：
+         *   参数方程 lat = cLat + R·sin(θ), lon = cLon + R·cos(θ)
+         *   对 θ 求导  →  北向 ∝ cos(θ), 东向 ∝ -sin(θ)·cos(lat)
+         *   航向(正北 0，顺时针) = atan2(东向, 北向)
+         * 直接用 θ 当 yaw 会让箭头方向整体差 90°/反向。
+         */
+        const north = Math.cos(rad);
+        const east = -Math.sin(rad) * Math.cos(cfg.centerLat * Math.PI / 180);
+        let yaw = Math.atan2(east, north) * 180 / Math.PI;
+        if (yaw < 0) yaw += 360;
+        return {
+            latitude: cfg.centerLat + rDeg * Math.sin(rad),
+            longitude: cfg.centerLon + rDeg * Math.cos(rad),
+            yaw: yaw,
+        };
+    }
+
+    function sendSimSystemStatus() {
+        const cfg = gpsSimReadUi();
+        const p = gpsSimStep(cfg);
+        const status = {
+            type: 'system_status',
+            mem_total_mb: 4096,
+            mem_used_mb: 2048,
+            // 接收端按 cpu_usage/100 折算百分比，这里 3500 => 35%
+            cpu_usage: 3500,
+            rx_speed: 0,
+            tx_speed: 0,
+            gps_latitude: Number(p.latitude.toFixed(7)),
+            gps_longitude: Number(p.longitude.toFixed(7)),
+            gps_altitude: 45,
+            gps_quality: 1,
+            gps_satellites: cfg.satellites,
+            gps_speed_kmh: cfg.speedKmh,
+            attitude_roll: 0,
+            attitude_pitch: 0,
+            // 真实机头朝向（由圆环轨迹求导），不是参数角
+            attitude_yaw: Number(p.yaw.toFixed(1)),
+            battery_level: 80,
+            battery_charging: '0',
+        };
+        const text = JSON.stringify(status);
+        videoLink.send(text);
+        ctrlLink.send(text);
+        if (el('gpsSimBadge')) {
+            el('gpsSimBadge').textContent = `${cfg.satellites} SAT`;
+        }
+    }
+
+    function startGpsSim() {
+        if (!gpsSim.enabled || gpsSim.timer) return;
+        const cfg = gpsSimReadUi();
+        gpsSim.timer = setInterval(sendSimSystemStatus, cfg.periodMs);
+        sendSimSystemStatus();
+        log(`[GPS SIM] 开始发送模拟定位：绕圈半径 ${cfg.radiusM}m，卫星 ${cfg.satellites}，间隔 ${cfg.periodMs}ms`, 'ok');
+        if (el('gpsSimStatus')) el('gpsSimStatus').textContent = '发送中';
+    }
+
+    function stopGpsSim() {
+        if (gpsSim.timer) {
+            clearInterval(gpsSim.timer);
+            gpsSim.timer = null;
+            log('[GPS SIM] 已停止', 'warn');
+        }
+        if (el('gpsSimStatus')) el('gpsSimStatus').textContent = gpsSim.enabled ? '等待数据通道打开…' : '已停止';
+        if (el('gpsSimBadge')) el('gpsSimBadge').textContent = 'STOPPED';
+    }
+
+    /** 总开关：关闭立即停；打开时若已有数据通道就直接发 */
+    function setGpsSimEnabled(on) {
+        gpsSim.enabled = !!on;
+        if (!gpsSim.enabled) {
+            stopGpsSim();
+            return;
+        }
+        if (videoLink.hasOpenChannel() || ctrlLink.hasOpenChannel()) {
+            startGpsSim();
+        } else if (el('gpsSimStatus')) {
+            el('gpsSimStatus').textContent = '等待数据通道打开…';
+        }
+    }
+
+    /** 某条链路断了，但另一条还通就继续发 */
+    function stopGpsSimIfIdle() {
+        if (!videoLink.hasOpenChannel() && !ctrlLink.hasOpenChannel()) {
+            stopGpsSim();
+        }
+    }
+
+    /** 参数改动后按新间隔重启定时器 */
+    function restartGpsSimIfRunning() {
+        if (!gpsSim.enabled || !gpsSim.timer) return;
+        clearInterval(gpsSim.timer);
+        gpsSim.timer = null;
+        startGpsSim();
+    }
+
+    (function bindGpsSimUi() {
+        const startBtn = el('gpsSimStartBtn');
+        const stopBtn = el('gpsSimStopBtn');
+        if (startBtn) startBtn.addEventListener('click', () => setGpsSimEnabled(true));
+        if (stopBtn) stopBtn.addEventListener('click', () => setGpsSimEnabled(false));
+        GPS_SIM_INPUT_IDS.forEach((id) => {
+            const node = el(id);
+            if (node) node.addEventListener('change', restartGpsSimIfRunning);
+        });
+        // 默认开启：数据通道一打开就自动开始发
+        setGpsSimEnabled(true);
+    })();
 
     // ==================== 发送统计 ====================
     let lastBytesSent = 0;
@@ -922,6 +1086,7 @@ window.addEventListener('load', () => {
     });
 
     window.addEventListener('beforeunload', () => {
+        stopGpsSim();
         videoLink.stop();
         ctrlLink.stop();
     });
@@ -935,6 +1100,11 @@ window.addEventListener('load', () => {
         stopCamera,
         decodeControlFrame,
         handleControlFrame,
+        gpsSim,
+        setGpsSimEnabled,
+        startGpsSim,
+        stopGpsSim,
+        sendSimSystemStatus,
     };
 
     // ==================== 启动 ====================

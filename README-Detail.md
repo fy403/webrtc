@@ -414,9 +414,18 @@ turnPass=qwertyuiop               # TURN服务器密码
 # Motor Controller Configuration (电机控制器配置)
 # 协议层统一为 raw PWM 1000~2000μs（中位1500）
 # =============================================================================
-usbDevice=/dev/ttyS5              # 电机驱动板串口设备
-ttyBaudrate=420000                # 串口波特率
+usbDevice=/dev/ttyS5              # 串口设备；BLE 时写 ble（自动发现）或 ble:MAC / ble:设备名
+ttyBaudrate=420000                # 串口波特率（BLE 时忽略）
 motorDriverType=crsf              # 电机驱动类型：crsf / pwm / dummy(调试用)
+
+# BLE 串口（连 ESP32 的 Nordic UART Service）：usbDevice 写 ble 即可，CRSF 协议不变。
+# 需宿主机运行 bluetoothd；Docker 部署时 run-docker.sh 会自动挂载系统 D-Bus。
+# 自动发现规则与 App 一致：广播带 NUS 服务 + 设备名包含授权码，同名设备取 RSSI 最强。
+# 写法：把上面 usbDevice 的值改成 ble（只保留一行 usbDevice）
+# bleAuthCode=XRTC                 # 授权码，默认 XRTC；留空则按 xrtc/crsf 宽松匹配
+# bleDeviceName=XRTC-CRSF          # 可选：进一步限定设备名
+# bleMtu=23                        # 期望 ATT MTU，默认 23（20 字节分片）
+# bleWriteIntervalMs=10            # 两次 GATT 写的最小间隔（毫秒）
 
 # =============================================================================
 # CRSF 驱动参数（motorDriverType=crsf 时有效）

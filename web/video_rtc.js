@@ -716,13 +716,37 @@ window.addEventListener('load', () => {
             lastBytesReceived = bytesReceived;
             lastTimestamp = now;
 
-            // 更新延迟
-            const jitterBufferDelay = ((videoStats.jitterBufferDelay || 0) / (videoStats.jitterBufferEmittedCount || 1)) * 1000;
-            const decodeTime = ((videoStats.totalDecodeTime || 0) / (videoStats.framesDecoded || 1)) * 1000;
-            const totalLatency = jitterBufferDelay + decodeTime;
+            // 更新延时指标：先用最近 1 秒的 stats 差分刷新指标，再显示。
+            // 不能直接用 jitterBufferDelay / jitterBufferEmittedCount：那是连接建立以来的
+            // 会话平均，会越跑越高、刷新页面才归零。
+            if (typeof PerformanceOptimizer !== 'undefined' &&
+                typeof PerformanceOptimizer.updateMetricsFromReport === 'function') {
+                PerformanceOptimizer.updateMetricsFromReport(videoStats);
+                const metrics = PerformanceOptimizer.metrics;
 
-            if (videoStatsElements.delay) {
-                videoStatsElements.delay.textContent = totalLatency.toFixed(0) + ' ms';
+                if (videoStatsElements.delay) {
+                    const delayVal = metrics.totalPlaybackDelay || 0;
+                    videoStatsElements.delay.textContent = delayVal.toFixed(0) + ' ms';
+                    if (delayVal > 200) {
+                        videoStatsElements.delay.style.color = '#FF4500';
+                    } else if (delayVal > 100) {
+                        videoStatsElements.delay.style.color = '#FFA500';
+                    } else {
+                        videoStatsElements.delay.style.color = '#32CD32';
+                    }
+                }
+
+                if (videoStatsElements.jitter) {
+                    const jitterVal = metrics.avgJitterBufferDelay || 0;
+                    videoStatsElements.jitter.textContent = jitterVal.toFixed(0) + ' ms';
+                    videoStatsElements.jitter.style.color = jitterVal > 50 ? '#FFA500' : '#32CD32';
+                }
+
+                if (videoStatsElements.decode) {
+                    const decodeVal = metrics.avgDecodeTime || 0;
+                    videoStatsElements.decode.textContent = decodeVal.toFixed(0) + ' ms';
+                    videoStatsElements.decode.style.color = decodeVal > 20 ? '#FFA500' : '#32CD32';
+                }
             }
 
             // 更新编解码器信息
@@ -751,46 +775,6 @@ window.addEventListener('load', () => {
             // 更新分辨率信息
             if (videoStats.frameWidth && videoStats.frameHeight && videoStatsElements.resolution) {
                 videoStatsElements.resolution.textContent = `${videoStats.frameWidth}x${videoStats.frameHeight}`;
-            }
-
-            // 更新优化器延时指标
-            if (typeof PerformanceOptimizer !== 'undefined' && PerformanceOptimizer.metrics) {
-                const metrics = PerformanceOptimizer.metrics;
-
-                // 总延迟
-                if (videoStatsElements.delay) {
-                    const delayVal = metrics.totalPlaybackDelay || 0;
-                    videoStatsElements.delay.textContent = delayVal.toFixed(0) + ' ms';
-                    if (delayVal > 200) {
-                        videoStatsElements.delay.style.color = '#FF4500';
-                    } else if (delayVal > 100) {
-                        videoStatsElements.delay.style.color = '#FFA500';
-                    } else {
-                        videoStatsElements.delay.style.color = '#32CD32';
-                    }
-                }
-
-                // Jitter Buffer 延迟
-                if (videoStatsElements.jitter) {
-                    const jitterVal = metrics.avgJitterBufferDelay || 0;
-                    videoStatsElements.jitter.textContent = jitterVal.toFixed(0) + ' ms';
-                    if (jitterVal > 50) {
-                        videoStatsElements.jitter.style.color = '#FFA500';
-                    } else {
-                        videoStatsElements.jitter.style.color = '#32CD32';
-                    }
-                }
-
-                // 解码延迟
-                if (videoStatsElements.decode) {
-                    const decodeVal = metrics.avgDecodeTime || 0;
-                    videoStatsElements.decode.textContent = decodeVal.toFixed(0) + ' ms';
-                    if (decodeVal > 20) {
-                        videoStatsElements.decode.style.color = '#FFA500';
-                    } else {
-                        videoStatsElements.decode.style.color = '#32CD32';
-                    }
-                }
             }
 
             // ========== 关键帧请求监控 ==========
@@ -1358,20 +1342,21 @@ window.addEventListener('load', () => {
             try {
                 const receiver = transceiver.receiver;
 
-                // ========== 权威 API：RTCRtpReceiver.jitterBufferTarget ==========
-                // Chrome 88+ 提供此属性，是控制 jitter buffer 最可靠的手段，
-                // 直接映射底层 x-google-max-playout-delay-ms，运行时 settable。
-                // 单位：秒。设为 0.05 (50ms)：略高于实测网络抖动(~36ms)，
-                // 既能吸收抖动、避免解码重排，又不浪费延迟。
-                // 注意：设太小(如20ms)会因抖动吸收不足触发丢帧/重排，反而更慢。
-                if ('jitterBufferTarget' in receiver) {
-                    try {
-                        receiver.jitterBufferTarget = 0.05; // 50ms
-                        console.log('jitterBufferTarget set to 50ms');
-                    } catch (e) {
-                        console.warn('Failed to set jitterBufferTarget:', e);
+                // ========== 固定 jitter buffer 目标 ==========
+                // Chrome 新旧版本分别暴露 jitterBufferTarget / playoutDelayHint，
+                // 单位都是秒、语义相同；两个都设(值一致)，避免只有一个生效时
+                // 浏览器自适应把 jitter buffer 逐步抬到 100ms+（刷新才复位）。
+                // 50ms 略高于实测网络抖动(~36ms)，既不浪费延迟也能吸收抖动。
+                ['jitterBufferTarget', 'playoutDelayHint'].forEach(key => {
+                    if (key in receiver) {
+                        try {
+                            receiver[key] = 0.05; // 50ms
+                            console.log(key + ' set to 50ms');
+                        } catch (e) {
+                            console.warn('Failed to set ' + key + ':', e);
+                        }
                     }
-                }
+                });
 
                 // 检查 getParameters 方法是否存在
                 if (typeof receiver.getParameters !== 'function') {
@@ -2208,12 +2193,14 @@ window.addEventListener('load', () => {
             // 设置 peer connection 到优化器
             PerformanceOptimizer.setPeerConnection(pc);
 
-            // 从 WebRTC stats 更新性能指标
-            const metrics = await PerformanceOptimizer.getMetrics(true);
+            // 只读缓存指标：采样由 updateVideoStats() 每秒完成（含差分窗口计算）
+            const metrics = await PerformanceOptimizer.getMetrics();
 
-            // ========== 自适应优化策略 ==========
-
-            // 策略 1: 高延迟处理（> 150ms）
+            // ========== 监控告警 ==========
+            // 低延迟目标由 SDP(x-google-max-playout-delay-ms=50) 与
+            // receiver.jitterBufferTarget=0.05 固定。这里不再按瞬时抖动/丢包调大缓冲：
+            // 旧逻辑只升不降（回落条件依赖会话累计值 < 30ms，几乎永远达不到），
+            // 会把缓冲目标单向推高，只能靠刷新页面复位。
             if (metrics.totalPlaybackDelay > 150) {
                 console.warn('⚠️ 高延迟检测:', {
                     '总延迟': metrics.totalPlaybackDelay.toFixed(2) + 'ms',
@@ -2221,49 +2208,22 @@ window.addEventListener('load', () => {
                     '视频缓冲': metrics.videoBufferDelay.toFixed(2) + 'ms',
                     '解码延迟': metrics.avgDecodeTime.toFixed(2) + 'ms'
                 });
-
-                // 如果抖动缓冲区延迟过高，增加缓冲区以抗抖动
-                if (metrics.avgJitterBufferDelay > 50) {
-                    PerformanceOptimizer.adaptBufferSize(100, metrics.packetLossRate);
-                    console.log('📈 应用抗抖动模式：增加缓冲区');
-                }
-
-                // 如果视频元素缓冲过大，尝试减小
                 if (metrics.videoBufferDelay > 200) {
                     console.log('📉 视频元素缓冲过大，TODO：尝试优化');
-                    // 可以尝试调整播放速率或跳过缓冲
-                }
-            }
-            // 策略 2: 低延迟优化（< 80ms）- 可以更激进
-            else if (metrics.totalPlaybackDelay < 80) {
-                // 如果延迟很低且网络稳定，可以进一步优化
-                if (metrics.packetLossRate < 0.01 && metrics.avgJitterBufferDelay < 30) {
-                    PerformanceOptimizer.adaptBufferSize(30, 0);
-                    // console.log('✅ 低延迟模式：进一步优化缓冲区');
                 }
             }
 
-            // 策略 3: 丢帧处理
-            if (metrics.framesDropped > 0) {
-                const dropRate = metrics.framesDropped / (metrics.framesDecoded + metrics.framesDropped);
-                if (dropRate > 0.05) { // 丢帧率 > 5%
-                    console.warn('⚠️ 高丢帧率:', (dropRate * 100).toFixed(2) + '%');
-                    // 增加缓冲区以减少丢帧
-                    PerformanceOptimizer.adaptBufferSize(150, metrics.packetLossRate);
-                }
+            // 丢帧率用窗口值（累计丢帧率一旦超标就永远超标）
+            if (metrics.frameDropRate > 0.05) {
+                console.warn('⚠️ 高丢帧率:', (metrics.frameDropRate * 100).toFixed(2) + '%');
             }
 
-            // 策略 4: 帧率下降处理
             if (metrics.framesPerSecond > 0 && metrics.framesPerSecond < 25) {
                 console.warn('⚠️ 帧率下降:', metrics.framesPerSecond.toFixed(2) + 'fps');
-                // 可以尝试降低分辨率或调整编码参数
             }
 
-            // 策略 5: 丢包处理
-            if (metrics.packetLossRate > 0.02) { // 丢包率 > 2%
+            if (metrics.packetLossRate > 0.02) { // 最近窗口丢包率 > 2%
                 console.warn('⚠️ 高丢包率:', (metrics.packetLossRate * 100).toFixed(2) + '%');
-                // 增加缓冲区以应对网络抖动
-                PerformanceOptimizer.adaptBufferSize(200, metrics.packetLossRate);
             }
 
         }, 5000); // 每 5 秒检查一次

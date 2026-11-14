@@ -223,6 +223,53 @@
             <div class="channels-container" id="channelsContainer"></div>
         </section>
 
+        <!-- 模拟 GPS -->
+        <section class="card">
+            <div class="card-title">
+                <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" class="card-title-icon">
+                    <circle cx="12" cy="12" r="9" />
+                    <circle cx="12" cy="12" r="3" />
+                </svg>
+                GPS SIM // 模拟定位与轨迹
+                <span class="card-title-badge" id="gpsSimBadge">STOPPED</span>
+            </div>
+            <div class="hint config-tip">
+                坐标由本页按圆环轨迹本地算出（不是浏览器定位），用于联调接收端的地图 / 轨迹 / 卫星数。
+                报文与 Android 发送端的 <code>system_status</code> 字段一致。
+            </div>
+            <div class="camera-controls">
+                <div class="field">
+                    <label>中心纬度</label>
+                    <input class="input mono input-compact" id="gpsCenterLat" value="39.9042">
+                </div>
+                <div class="field">
+                    <label>中心经度</label>
+                    <input class="input mono input-compact" id="gpsCenterLon" value="116.4074">
+                </div>
+                <div class="field">
+                    <label>半径 (米)</label>
+                    <input class="input mono input-compact" id="gpsRadiusM" value="90">
+                </div>
+                <div class="field">
+                    <label>卫星数</label>
+                    <input class="input mono input-compact" id="gpsSatellites" value="12">
+                </div>
+                <div class="field">
+                    <label>发送间隔 (ms)</label>
+                    <input class="input mono input-compact" id="gpsPeriodMs" value="1000">
+                </div>
+                <div class="field">
+                    <label>速度 (km/h)</label>
+                    <input class="input mono input-compact" id="gpsSpeedKmh" value="36">
+                </div>
+            </div>
+            <div class="info-row connect-control">
+                <button class="btn btn-compact" id="gpsSimStartBtn">START GPS SIM</button>
+                <button class="btn btn-compact btn-disconnect" id="gpsSimStopBtn">STOP</button>
+                <span class="status-text" id="gpsSimStatus">等待数据通道打开…</span>
+            </div>
+        </section>
+
         <!-- 日志 -->
         <section class="card">
             <div class="card-title">
