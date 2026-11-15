@@ -24,6 +24,9 @@ using nlohmann::json;
 
 std::string randomId(size_t length);
 
+class AdaptiveQualityController;
+class NetworkQualityState;
+
 class WebRTCPublisher {
 public:
   WebRTCPublisher(const std::string &client_id, Config *config);
@@ -47,6 +50,15 @@ public:
   }
 
 private:
+  // ====== 弱网自适应（后台异步统计，不侵入采集/编码/发送流水线）======
+  std::unique_ptr<AdaptiveQualityController> adaptiveController_;
+  std::shared_ptr<NetworkQualityState> networkQuality_; // 对端 RTCP 反馈（多 peer 共享）
+  QualityBaseline manualBaseline_{}; // 启动/手动下发的满档基线
+  std::atomic<bool> adaptiveEnabled_{false};
+  std::atomic<bool> adaptiveStopped_{false}; // stop 开始后不再触碰 video_capturer_
+  void startAdaptiveController();
+  void stopAdaptiveController();
+
   std::string client_id_;
   Config *config_;
   std::shared_ptr<rtc::WebSocket> ws_;

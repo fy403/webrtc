@@ -2,12 +2,31 @@
 #define VIDEO_CAPTURER_H
 
 #include "capture.h"
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string>
 
+// 弱网自适应：发送侧队列的只读快照（由独立异步线程周期采样）。
+struct QueueSnapshot {
+  size_t send_size = 0;
+  size_t send_capacity = 0;
+  size_t encode_size = 0;
+  size_t encode_capacity = 0;
+};
+
+// 弱网自适应：满档编码参数基线，bitrate 与 reconfigure() 的 bps 单位一致。
+struct QualityBaseline {
+  int width = 0;
+  int height = 0;
+  int fps = 0;
+  int64_t bitrate_bps = 0;
+};
+
+#include "latency_tracker.h"
+
 // Forward declarations
 class Encoder;
-class LatencyTracker;
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -101,6 +120,13 @@ public:
   // 获取延时跟踪器（供 webrtc_publisher 使用）
   LatencyTracker* get_latency_tracker() { return latency_tracker_.get(); }
   int get_framerate() const { return framerate_; }
+
+  // ====== 弱网自适应只读接口 ======
+  // 供独立异步统计线程调用；只复制标量，不改动流水线处理逻辑。
+  QueueSnapshot get_queue_snapshot() const;
+  QualityBaseline get_quality_baseline();
+  SendLatencyWindow get_recent_send_latency(size_t max_frames) const;
+  bool is_adaptation_active() const;
 
   // 互斥锁保护 reconfiguration 期间对 encoder 和 fps filter 的并发访问
   std::mutex encoder_mutex_;

@@ -1,6 +1,9 @@
 #include "webrtc_publisher.h"
+#include "adaptive_quality_controller.h"
 #include "latency_tracker.h"
+#include "network_quality.h"
 #include <chrono>
+#include <cstdio>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -470,8 +473,36 @@ shared_ptr<rtc::PeerConnection> WebRTCPublisher::createPeerConnection(
                 if (format != "-1") std::cout << format;
                 std::cout << std::endl;
 
-                // 调用视频配置重置方法
-                video_capturer_->reconfigure(resolution, fps, bitrate, format);
+                if (adaptiveStopped_.load()) {
+                  // stop() 已开始：不再触碰 video_capturer_，避免与析构交错。
+                  std::cout << "Video config ignored (publisher stopping)"
+                            << std::endl;
+                } else if (adaptiveController_) {
+                  // 手动参数成为新的满档基线。-1（保持）必须用保存的基线值补全，
+                  // 否则会把自动降档后的低画质固化成新基线。
+                  QualityBaseline b = manualBaseline_;
+                  if (resolution != "-1" && !resolution.empty()) {
+                    int w = 0, h = 0;
+                    if (sscanf(resolution.c_str(), "%dx%d", &w, &h) == 2 &&
+                        w > 0 && h > 0) {
+                      b.width = w & ~1;
+                      b.height = h & ~1;
+                    }
+                  }
+                  if (fps != -1) {
+                    b.fps = fps;
+                  }
+                  if (bitrate != -1) {
+                    b.bitrate_bps = bitrate;
+                  }
+                  manualBaseline_ = b;
+                  // 控制器内部持 adapt_mutex_ 串行完成"重置基线 + 下发
+                  // reconfigure"，避免后台决策线程用旧基线覆盖手动参数。
+                  adaptiveController_->onManualConfig(b, format);
+                } else {
+                  // 自适应关闭：完全保持原有行为（含 -1 保持语义）。
+                  video_capturer_->reconfigure(resolution, fps, bitrate, format);
+                }
               }
 
             // ====== E2E 延时：接收前端回传的网络/渲染延时 ======
@@ -480,6 +511,23 @@ shared_ptr<rtc::PeerConnection> WebRTCPublisher::createPeerConnection(
               double decode = msg.value("decode", 0.0);
               double buffer = msg.value("videoBuffer", 0.0);
               double rtt = msg.value("rtt", 0.0);
+              // 前端每 5s 上报一次接收端真实统计，供弱网自适应只读采样。
+              // 原有 e2e_backend 应答逻辑保持不变。
+              double packet_loss = msg.value("packetLoss", 0.0);
+              double total_playback = msg.value("totalPlayback", 0.0);
+              double recv_fps = msg.value("fps", 0.0);
+              // 累计帧数用 double 中转，兼容前端 JSON 里的整数/浮点表示。
+              double decoded_d = msg.value("framesDecoded", 0.0);
+              double dropped_d = msg.value("framesDropped", 0.0);
+              uint64_t frames_decoded =
+                  decoded_d > 0 ? static_cast<uint64_t>(decoded_d) : 0;
+              uint64_t frames_dropped =
+                  dropped_d > 0 ? static_cast<uint64_t>(dropped_d) : 0;
+              if (networkQuality_) {
+                networkQuality_->updateFromE2e(
+                    packet_loss * 100.0, rtt, jitter, buffer, total_playback,
+                    decode, recv_fps, frames_decoded, frames_dropped);
+              }
 
               if (video_capturer_) {
                 auto* tracker = video_capturer_->get_latency_tracker();
@@ -615,6 +663,12 @@ WebRTCPublisher::WebRTCPublisher(const std::string &client_id, Config *config)
   
   config_->display();
   
+  // 弱网自适应总开关：默认开启；关闭后完全回到原有固定画质行为，
+  // 不创建后台线程、不改动任何流水线逻辑。
+  adaptiveEnabled_ = config_->getAsBool("adaptiveQualityEnabled", true);
+  // 对端 RTCP 反馈状态：所有 PeerConnection 共用，控制器只读快照。
+  networkQuality_ = std::make_shared<NetworkQualityState>();
+
   int framerate = config_->getAsInt("framerate", 30);
   // 低延时优化：将队列容量从 fps+4 (34帧≈1.1秒) 缩小到 fps/5+2 (8帧≈0.26秒)
   // 配合 try_push + clear 策略，满队列时会主动清空旧帧，优先保证低延时
@@ -677,6 +731,60 @@ WebRTCPublisher::~WebRTCPublisher() {
   stop();
 }
 
+void WebRTCPublisher::startAdaptiveController() {
+  if (!adaptiveEnabled_.load() || adaptiveStopped_.load() ||
+      video_capturer_ == nullptr || adaptiveController_ != nullptr) {
+    return;
+  }
+
+  AdaptiveConfig cfg;
+  cfg.enabled = true;
+  cfg.sample_ms = config_->getAsInt("adaptiveSampleMs", 200);
+  cfg.bad_window_percent =
+      config_->getAsInt("adaptiveBadWindowPercent", 30);
+  cfg.good_samples_to_recover =
+      config_->getAsInt("adaptiveGoodWindowsToRecover", 3);
+  cfg.cooldown_ms = config_->getAsInt("adaptiveCooldownMs", 5000);
+  cfg.min_fps = config_->getAsInt("adaptiveMinFps", 10);
+  cfg.min_bitrate_kbps = config_->getAsInt("adaptiveMinBitrateKbps", 300);
+  cfg.bad_loss_percent = config_->getAsInt("adaptiveBadLossPercent", 2);
+  cfg.bad_rtt_ms = config_->getAsInt("adaptiveBadRttMs", 300);
+  cfg.bad_jitter_ms = config_->getAsInt("adaptiveBadJitterMs", 150);
+  cfg.bad_total_playback_ms =
+      config_->getAsInt("adaptiveBadTotalPlaybackMs", 200);
+  cfg.min_fps_ratio_percent =
+      config_->getAsInt("adaptiveMinFpsRatioPercent", 70);
+  cfg.bad_frame_drop_delta =
+      config_->getAsInt("adaptiveBadFrameDropDelta", 2);
+  cfg.feedback_timeout_ms =
+      config_->getAsInt("adaptiveFeedbackTimeoutMs", 7000);
+  cfg.no_feedback_as_bad =
+      config_->getAsBool("adaptiveNoFeedbackAsBad", true);
+  cfg.no_feedback_max_level =
+      config_->getAsInt("adaptiveNoFeedbackMaxLevel", 2);
+
+  // 编码器已在 video_capturer_->start() 中打开；config.txt 没有码率键，
+  // 启动时走自动码率，所以满档基线必须从编码器上下文只读取得。
+  manualBaseline_ = video_capturer_->get_quality_baseline();
+  adaptiveController_ = std::make_unique<AdaptiveQualityController>(
+      video_capturer_, cfg, manualBaseline_, networkQuality_);
+  adaptiveController_->start();
+  std::cout << "[ADAPT] weak-network adaptive quality enabled (e2e_report)"
+            << std::endl;
+}
+
+void WebRTCPublisher::stopAdaptiveController() {
+  if (adaptiveStopped_.exchange(true)) {
+    return; // stop() 会被 main 与析构各调一次，保持幂等
+  }
+  if (adaptiveController_) {
+    // 置停止标志、唤醒 wait_for 并 join。对象保留到本类析构，
+    // 避免与在途的 DataChannel 回调并发销毁。
+    adaptiveController_->stop();
+    std::cout << "[ADAPT] weak-network adaptive quality stopped" << std::endl;
+  }
+}
+
 void WebRTCPublisher::start() {
   // 启动视频捕获
   if (video_capturer_ != nullptr) {
@@ -684,6 +792,8 @@ void WebRTCPublisher::start() {
       throw std::runtime_error("Failed to start video capture");
     } else {
       std::cout << "Video capture thread started" << std::endl;
+      // 编码器已打开，此时才能读到真实基线并启动后台异步统计线程。
+      startAdaptiveController();
     }
   } else {
     std::cout << "No video device is specified" << std::endl;
@@ -967,6 +1077,10 @@ void WebRTCPublisher::setupWebSocketCallbacks(std::shared_ptr<rtc::WebSocket> ws
 }
 
 void WebRTCPublisher::stop() {
+  // 必须最先停止并 join 后台决策线程：它持有 video_capturer_ 裸指针，
+  // 而本函数末尾会 delete video_capturer_ 并关闭编码器。
+  stopAdaptiveController();
+
   // 停止 WebSocket 心跳线程
   stopWsHeartbeat();
   // 停止 WebSocket 重连线程
