@@ -719,7 +719,8 @@ void startWsHeartbeat() {
                                 {"timestamp", now}
                             };
                             g_current_ws->send(heartbeat.dump());
-                            // std::cout << "Sent heartbeat, last activity: " << elapsed << "s ago" << std::endl;
+                            // ping 成功即刷新活动时间：信令服务器静默时不该被误判为断线
+                            g_last_ws_activity.store(now);
                         } catch (const std::exception &e) {
                             std::cerr << "Failed to send heartbeat: " << e.what() << std::endl;
                             // 停止心跳线程，让重连过程重新启动心跳

@@ -1,6 +1,7 @@
 #include "crsf_driver.h"
 #include "crsf_transport.h"
 #include <iostream>
+#include <sstream>
 
 CRSFDriver::CRSFDriver(const MotorControllerConfig& config) {
     // 从配置加载每个通道的中位值
@@ -45,16 +46,27 @@ void CRSFDriver::stopAll() {
 }
 
 void CRSFDriver::printStatus() {
-    // 收集非中位的通道
+    // applyControl 是 20~50Hz 高频路径，调试输出按 1s 节流，避免刷屏
+    const auto now = std::chrono::steady_clock::now();
+    if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_print_time_).count() < 1000) {
+        return;
+    }
+    last_print_time_ = now;
+
+    // 只输出偏离中位的通道；全部回中位（待机）时保持静默，
+    // 不再打印 "CRSF: " 这样的空行
+    std::ostringstream line;
+    line << "CRSF: ";
     bool has_active = false;
-    std::cout << "CRSF: ";
     for (int i = 0; i < 16; i++) {
         if (last_pwm_[i] != neutral_pwm_[i]) {
-            if (has_active) std::cout << " ";
-            std::cout << "CH" << (i + 1) << "=" << last_pwm_[i] << "us";
+            if (has_active) line << " ";
+            line << "CH" << (i + 1) << "=" << last_pwm_[i] << "us";
             has_active = true;
         }
     }
-    // if (!has_active) std::cout << "待机中";
-    std::cout << std::endl;
+    if (!has_active) {
+        return;
+    }
+    std::cout << line.str() << std::endl;
 }

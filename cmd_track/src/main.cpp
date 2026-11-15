@@ -595,6 +595,7 @@ void startWsHeartbeat() {
                                 {"timestamp", now}
                             };
                             g_current_ws->send(heartbeat.dump());
+                            g_last_ws_activity.store(now);
                         } catch (const std::exception &e) {
                             std::cerr << "Failed to send heartbeat: " << e.what() << std::endl;
                             g_ws_heartbeat_running = false;

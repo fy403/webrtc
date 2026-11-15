@@ -29,8 +29,8 @@ CONFIG_ABS_PATH=$(realpath "$CONFIG_FILE")
 CONFIG_DIR=$(dirname "$CONFIG_ABS_PATH")
 CONFIG_FILENAME=$(basename "$CONFIG_ABS_PATH")
 
-# Stop existing container
-docker rm -f $CONTAINER_NAME >/dev/null 2>&1
+# Stop existing container（容器本就不存在时 rm -f 会返回非零，set -e 下不能让它中断启动）
+docker rm -f $CONTAINER_NAME >/dev/null 2>&1 || true
 
 echo "Mounting host filesystem for shell access..."
 
@@ -52,4 +52,7 @@ docker run -d \
 echo ""
 echo "Container $CONTAINER_NAME started"
 echo "View logs: docker logs -f $CONTAINER_NAME"
-docker logs -f $CONTAINER_NAME
+# 非交互环境（如 sync.sh --run 经 ssh 远程调用）不跟随日志，否则 ssh 会一直挂住
+if [ -t 1 ]; then
+    docker logs -f $CONTAINER_NAME
+fi
