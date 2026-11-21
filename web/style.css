@@ -814,7 +814,7 @@ body.privacy-mode .privacy-mask-text::after {
 
 .connection-info-card {
     display: grid;
-    grid-template-columns: 1fr 1fr 1fr;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 12px;
     padding: 16px;
 }
@@ -968,7 +968,7 @@ body.privacy-mode .privacy-mask-text::after {
 
 @media (max-width: 768px) {
     .connection-info-card {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
         gap: 10px;
         padding: 12px;
     }
@@ -1336,6 +1336,37 @@ body.privacy-mode .privacy-mask-text::after {
     color: #32CD32;
     text-shadow: 0 0 8px rgba(50, 205, 50, 0.6);
     transition: color 0.3s ease, text-shadow 0.3s ease;
+}
+
+/* 油门档位数字 - 速度仪表盘左上角，按 1/2/3/4 切换并持久化 */
+.throttle-gear-display {
+    position: absolute;
+    top: 0;
+    left: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-width: 46px;
+    padding: 4px 6px 6px;
+    background: rgba(10, 14, 26, 0.75);
+    border: 1px solid var(--titan-border);
+    border-radius: 6px;
+}
+
+.throttle-gear-label {
+    font-size: 9px;
+    font-weight: 600;
+    letter-spacing: 1px;
+    color: var(--titan-text-dim);
+}
+
+.throttle-gear-number {
+    font-family: monospace;
+    font-size: 28px;
+    font-weight: 700;
+    line-height: 1.1;
+    color: var(--titan-primary);
+    text-shadow: 0 0 10px rgba(255, 165, 0, 0.6);
 }
 
 .pointer-center {
@@ -3054,6 +3085,8 @@ body.privacy-mode .privacy-mask-text::after {
 .terminal-header-right {
     display: flex;
     align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
     gap: 6px;
 }
 
@@ -3129,7 +3162,33 @@ body.privacy-mode .privacy-mask-text::after {
     color: #FFD700;
 }
 
-.terminal-restart-btn:disabled {
+.terminal-log-btn {
+    background: transparent;
+    border: 1px solid #00CED1;
+    color: #00CED1;
+    font-size: 10px;
+    font-weight: bold;
+    min-width: 44px;
+    height: 28px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: all 0.2s ease;
+    font-family: 'Courier New', monospace;
+    line-height: 1;
+    padding: 0 6px;
+}
+
+.terminal-log-btn:hover {
+    border-color: #40E0D0;
+    box-shadow: 0 0 8px rgba(0, 206, 209, 0.4);
+    background: rgba(0, 206, 209, 0.1);
+    color: #7FFFD4;
+}
+
+.terminal-restart-btn:disabled,
+.terminal-log-btn:disabled {
     opacity: 0.4;
     cursor: not-allowed;
     border-color: var(--titan-border);
@@ -3236,6 +3295,7 @@ body.privacy-mode .privacy-mask-text::after {
     padding: 4px 8px;
     flex-wrap: nowrap; /* 不换行，确保一行显示 */
     overflow: hidden; /* 防止内容溢出行 */
+    min-width: 0; /* 允许在面板内收缩，长地址由 ellipsis 截断 */
     min-height: 28px; /* 确保最小高度 */
 }
 

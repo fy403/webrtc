@@ -212,6 +212,12 @@
                                         <circle class="pointer-center" cx="150" cy="150" r="8" fill="#FF4500" />
                                     </g>
                                 </svg>
+                                <!-- 油门档位数字（1/2/3/4，切换后持久化） -->
+                                <div class="throttle-gear-display" id="throttleGearDisplay"
+                                    title="油门档位（按 1/2/3/4 切换）">
+                                    <div class="throttle-gear-label">GEAR</div>
+                                    <div class="throttle-gear-number" id="throttleGearValue">4</div>
+                                </div>
                                 <div class="speed-display-value">
                                     <div class="vehicle-speed-number" id="vehicleSpeedValue">0</div>
                                     <div class="vehicle-speed-unit">km/h</div>
@@ -815,6 +821,10 @@
                     <button class="terminal-restart-btn" id="restartAvBtn" title="重启音视频容器 (webrtc_av_track)">AV</button>
                     <button class="terminal-restart-btn" id="restartDataBtn"
                         title="重启控制信号容器 (webrtc_data_track)">DT</button>
+                    <button class="terminal-log-btn" id="logsAvBtn"
+                        title="查看音视频容器日志 (docker logs -f webrtc_av_track)">AV LOG</button>
+                    <button class="terminal-log-btn" id="logsDataBtn"
+                        title="查看控制信号容器日志 (docker logs -f webrtc_data_track)">DT LOG</button>
                     <button class="terminal-kill-btn" id="shellKillBtn" title="Ctrl+C (SIGINT)">C</button>
                     <button class="terminal-toggle-btn" id="shellTerminalToggleBtn" title="折叠终端">_</button>
                 </div>

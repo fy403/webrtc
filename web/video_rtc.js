@@ -103,8 +103,8 @@ window.addEventListener('load', () => {
                                     const port = localCandidate.port || '--';
                                     const protocol = localCandidate.protocol || '--';
                                     const candidateType = localCandidate.candidateType || 'unknown';
-                                    localCandidateEl.textContent = `${address}:${port} (${protocol})`;
-                                    localCandidateEl.title = `Type: ${candidateType}\nPriority: ${localCandidate.priority || '--'}\nFoundation: ${localCandidate.foundation || '--'}\nRTT: ${rttText}`;
+                                    localCandidateEl.textContent = `${formatIceAddress(address)}:${port} (${protocol})`;
+                                    localCandidateEl.title = `Address: ${address}:${port}\nType: ${candidateType}\nPriority: ${localCandidate.priority || '--'}\nFoundation: ${localCandidate.foundation || '--'}\nRTT: ${rttText}`;
                                 }
 
                                 // 更新RTT显示
@@ -134,8 +134,8 @@ window.addEventListener('load', () => {
                                     const port = remoteCandidate.port || '--';
                                     const protocol = remoteCandidate.protocol || '--';
                                     const candidateType = remoteCandidate.candidateType || 'unknown';
-                                    remoteCandidateEl.textContent = `${address}:${port} (${protocol})`;
-                                    remoteCandidateEl.title = `Type: ${candidateType}\nPriority: ${remoteCandidate.priority || '--'}\nFoundation: ${remoteCandidate.foundation || '--'}`;
+                                    remoteCandidateEl.textContent = `${formatIceAddress(address)}:${port} (${protocol})`;
+                                    remoteCandidateEl.title = `Address: ${address}:${port}\nType: ${candidateType}\nPriority: ${remoteCandidate.priority || '--'}\nFoundation: ${remoteCandidate.foundation || '--'}`;
                                 }
                             }
                         }

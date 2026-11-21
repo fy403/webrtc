@@ -80,8 +80,8 @@ window.addEventListener('load', () => {
                                     const port = localCandidate.port || '--';
                                     const protocol = localCandidate.protocol || '--';
                                     const candidateType = localCandidate.candidateType || 'unknown';
-                                    localCandidateEl.textContent = `${address}:${port} (${protocol})`;
-                                    localCandidateEl.title = `Type: ${candidateType}\nPriority: ${localCandidate.priority || '--'}\nFoundation: ${localCandidate.foundation || '--'}\nRTT: ${rttText}`;
+                                    localCandidateEl.textContent = `${formatIceAddress(address)}:${port} (${protocol})`;
+                                    localCandidateEl.title = `Address: ${address}:${port}\nType: ${candidateType}\nPriority: ${localCandidate.priority || '--'}\nFoundation: ${localCandidate.foundation || '--'}\nRTT: ${rttText}`;
                                 }
 
                                 // 更新RTT显示
@@ -107,8 +107,8 @@ window.addEventListener('load', () => {
                                     const port = remoteCandidate.port || '--';
                                     const protocol = remoteCandidate.protocol || '--';
                                     const candidateType = remoteCandidate.candidateType || 'unknown';
-                                    remoteCandidateEl.textContent = `${address}:${port} (${protocol})`;
-                                    remoteCandidateEl.title = `Type: ${candidateType}\nPriority: ${remoteCandidate.priority || '--'}\nFoundation: ${remoteCandidate.foundation || '--'}`;
+                                    remoteCandidateEl.textContent = `${formatIceAddress(address)}:${port} (${protocol})`;
+                                    remoteCandidateEl.title = `Address: ${address}:${port}\nType: ${candidateType}\nPriority: ${remoteCandidate.priority || '--'}\nFoundation: ${remoteCandidate.foundation || '--'}`;
                                 }
                             }
                         }
@@ -142,41 +142,20 @@ window.addEventListener('load', () => {
         S: false,
         D: false
     };
-    const dataThrottlePresets = {
-        Digit1: {
-            limit: 0.25,
-            label: '25%'
-        },
-        Digit2: {
-            limit: 0.5,
-            label: '50%'
-        },
-        Digit3: {
-            limit: 0.75,
-            label: '75%'
-        },
-        Digit4: {
-            limit: 1.0,
-            label: '100%'
-        },
-        Numpad1: {
-            limit: 0.25,
-            label: '25%'
-        },
-        Numpad2: {
-            limit: 0.5,
-            label: '50%'
-        },
-        Numpad3: {
-            limit: 0.75,
-            label: '75%'
-        },
-        Numpad4: {
-            limit: 1.0,
-            label: '100%'
-        },
-    };
-    let dataThrottleLimit = 1.0; // 默认不限速
+    // 油门档位：1/2/3/4（含小键盘）对应 25%/50%/75%/100%
+    const THROTTLE_LIMIT_KEY = 'webrtc_throttle_limit';
+    const dataThrottleGears = [
+        { gear: 1, limit: 0.25, label: '25%' },
+        { gear: 2, limit: 0.5, label: '50%' },
+        { gear: 3, limit: 0.75, label: '75%' },
+        { gear: 4, limit: 1.0, label: '100%' },
+    ];
+    const dataThrottlePresets = {};
+    dataThrottleGears.forEach(g => {
+        dataThrottlePresets[`Digit${g.gear}`] = g;
+        dataThrottlePresets[`Numpad${g.gear}`] = g;
+    });
+    let dataThrottleLimit = 1.0; // 默认不限速（4 档）
 
     // DOM references
     const dataElements = {
@@ -211,6 +190,8 @@ window.addEventListener('load', () => {
         lastUpdate: document.getElementById('lastUpdate'),
         speedValue: document.getElementById('speedValue'),
         throttleLimitIndicator: document.getElementById('throttleLimitIndicator'),
+        throttleGearValue: document.getElementById('throttleGearValue'),
+        throttleGearDisplay: document.getElementById('throttleGearDisplay'),
         // Controller status elements
         keyboardStatus: document.getElementById('keyboardStatus'),
         xboxStatus: document.getElementById('xboxStatus'),
@@ -290,9 +271,36 @@ window.addEventListener('load', () => {
         console.log(text);
     }
 
+    // 读取持久化的档位，只接受预定义的 4 个限幅值，脏数据回落 4 档
+    function dataLoadThrottleLimit() {
+        try {
+            const saved = Number(localStorage.getItem(THROTTLE_LIMIT_KEY));
+            return dataThrottleGears.some(g => g.limit === saved) ? saved : 1.0;
+        } catch (e) {
+            return 1.0;
+        }
+    }
+
+    // 在左下角仪表盘中单独展示当前档位数字（1/2/3/4）
+    function dataUpdateThrottleGearDisplay(limit) {
+        const gear = dataThrottleGears.find(g => g.limit === limit);
+        if (dataElements.throttleGearValue) {
+            dataElements.throttleGearValue.textContent = gear ? String(gear.gear) : '--';
+        }
+        if (gear && dataElements.throttleGearDisplay) {
+            dataElements.throttleGearDisplay.title = `油门档位 ${gear.gear}/4 · 最大油门 ${gear.label}（按 1/2/3/4 切换）`;
+        }
+    }
+
     function dataSetThrottleLimit(limit, notify = true) {
         if (limit === dataThrottleLimit) return;
         dataThrottleLimit = limit;
+        try {
+            localStorage.setItem(THROTTLE_LIMIT_KEY, String(limit));
+        } catch (e) {
+            console.warn('保存油门档位失败:', e);
+        }
+        dataUpdateThrottleGearDisplay(limit);
         if (notify) dataShowThrottleLimitMessage(limit);
         // 立即按照新的限幅重新发送一次
         dataSendSbus(lastSentState.forward, lastSentState.turn);
@@ -1097,8 +1105,12 @@ window.addEventListener('load', () => {
 
     // 键盘 1/2/3/4 切换油门最大值
     window.addEventListener('keydown', dataHandleThrottlePreset);
-    // 初始化显示
-    if (dataElements.throttleLimitIndicator) dataElements.throttleLimitIndicator.textContent = '不限';
+    // 恢复上次档位并刷新仪表盘数字（默认 4 档 / 100%）
+    dataThrottleLimit = dataLoadThrottleLimit();
+    dataUpdateThrottleGearDisplay(dataThrottleLimit);
+    if (dataElements.throttleLimitIndicator) {
+        dataElements.throttleLimitIndicator.textContent = `${Math.round(dataThrottleLimit * 100)}%`;
+    }
 
     // GPS 经纬度显示开关（默认隐藏）
     const gpsToggle = document.getElementById('gpsToggle');

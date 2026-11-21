@@ -614,6 +614,14 @@ const ConfigManager = {
     }
 };
 
+// IPv6 完整地址会撑大 LINK 面板：展示时只保留首两段和末段，完整地址由调用方放入 title
+window.formatIceAddress = function (address) {
+    if (typeof address !== 'string' || address.indexOf(':') === -1) return address || '--';
+    const parts = address.replace(/^\[/, '').replace(/\]$/, '').split(':');
+    if (parts.length <= 4) return address;
+    return `${parts[0]}:${parts[1]}:…:${parts[parts.length - 1]}`;
+};
+
 // 页面加载时初始化配置
 ConfigManager.init();
 // 应用主题颜色

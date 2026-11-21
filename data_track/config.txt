@@ -19,7 +19,7 @@ turnPass=qwertyuiop               # TURN服务器密码
 # Motor Controller Configuration (电机控制器配置)
 # 协议层已统一为 raw PWM 1000~2000us（中位1500），脉冲范围/百分比参数已移除
 # =============================================================================
-usbDevice=/dev/ttyS5            # 串口设备；BLE 时写 ble（自动发现）或 ble:MAC / ble:设备名
+usbDevice=/dev/ttyS9            # 串口设备；BLE 时写 ble（自动发现）或 ble:MAC / ble:设备名
 ttyBaudrate=420000                # 串口波特率（BLE 时忽略）
 motorDriverType=crsf               # 电机驱动类型：crsf / pwm / dummy(调试用)
 
