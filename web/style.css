@@ -1458,6 +1458,23 @@ body.privacy-mode .privacy-mask-text::after {
     stroke: var(--titan-primary);
 }
 
+/* 充电中：绿色闪电 + 闪烁发光，与充电进度条的绿色保持一致 */
+#batteryChargeIcon {
+    stroke: var(--titan-success);
+    animation: batteryChargeBlink 1s ease-in-out infinite;
+}
+
+@keyframes batteryChargeBlink {
+    0%, 100% {
+        opacity: 1;
+        filter: drop-shadow(0 0 5px var(--titan-success));
+    }
+    50% {
+        opacity: 0.25;
+        filter: drop-shadow(0 0 1px var(--titan-success));
+    }
+}
+
 .status-item-content {
     display: flex;
     flex-direction: column;

@@ -6,6 +6,18 @@
     <meta content="width=device-width, initial-scale=1" name="viewport">
     <title>REMOTE RC SYSTEM</title>
     <link href="style.css" rel="stylesheet">
+    <style>
+        /* 隐藏 CMD LINK 后，连接卡片由 3 列收为 2 列；小屏保持单列 */
+        .connection-info-card.hide-cmd-link {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+
+        @media (max-width: 768px) {
+            .connection-info-card.hide-cmd-link {
+                grid-template-columns: minmax(0, 1fr);
+            }
+        }
+    </style>
 
     <script src="config.js"></script>
     <script src="rc_protocol_v2.js"></script>
@@ -947,6 +959,18 @@
                 ConfigManager.applyTheme();
             }
         }
+
+        // CMD LINK / SHELL TERMINAL 显示控制：手机端（device_type=phone）没有 CMD shell 链路，
+        // 不展示这两块信息；旧发送端 / C++ 车载端不上报该字段时保持显示。
+        // 由 data_rtc.js 收到 system_status 后调用。
+        window.applyCmdLinkVisibility = function (hide) {
+            const card = document.querySelector('.connection-info-card');
+            const cmdPanel = document.querySelector('.cmd-connection');
+            const shellPanel = document.getElementById('shellTerminalPanel');
+            if (card) card.classList.toggle('hide-cmd-link', !!hide);
+            if (cmdPanel) cmdPanel.style.display = hide ? 'none' : '';
+            if (shellPanel) shellPanel.style.display = hide ? 'none' : 'block';
+        };
 
         // 应用 UI 可见性配置
         function applyUIVisibility() {

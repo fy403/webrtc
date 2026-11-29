@@ -767,6 +767,9 @@ window.addEventListener('load', () => {
         return bytes;
     }
 
+    // 收到 system_status JSON 的帧计数：每 50 帧打印一次，避免日志刷屏
+    let statusJsonLogCount = 0;
+
     function dataParseSystemStatusFrame(data) {
         try {
             // Convert data array to string directly (raw JSON)
@@ -785,8 +788,19 @@ window.addEventListener('load', () => {
     }
 
     function dataHandleSystemStatusData(statusData) {
-        // console.log("Data: ", statusData)
         if (!statusData) return;
+
+        // 每 50 帧打印一次收到的 JSON（第 1、51、101 ... 帧）
+        if (++statusJsonLogCount % 50 === 1) {
+            console.log(`[Status] received JSON #${statusJsonLogCount}:`, JSON.stringify(statusData));
+        }
+
+        // 设备类型：手机端没有 CMD shell 链路，不显示 CMD LINK / SHELL TERMINAL；
+        // 字段缺失（旧发送端 / C++ 车载端）时恢复显示。
+        if (typeof window.applyCmdLinkVisibility === 'function') {
+            window.applyCmdLinkVisibility(statusData.device_type === 'phone');
+        }
+
         // 网速：Android 发送 bps，直接用于显示（Kbps = bps / 1000）
         if (statusData.rx_speed !== undefined) dataSystemStatus.rxSpeed = parseInt(statusData.rx_speed) / 1000;
         if (statusData.tx_speed !== undefined) dataSystemStatus.txSpeed = parseInt(statusData.tx_speed) / 1000;
@@ -1474,7 +1488,6 @@ window.addEventListener('load', () => {
                     try {
                         const statusData = JSON.parse(ev.data);
                         if (statusData && typeof statusData === 'object') {
-                            console.log('Received JSON system status:', statusData);
                             dataHandleSystemStatusData(statusData);
                         }
                     } catch (e) {
