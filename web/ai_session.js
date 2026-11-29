@@ -365,6 +365,19 @@
             write(CONV_CURRENT_KEY, id);
             return true;
         },
+        // 读取指定会话的完整快照（当前会话先归档，保证拿到最新对话）
+        snapshot(id) {
+            if (typeof id !== 'string' || !id) return null;
+            if (id === this.currentId()) this.commit();
+            const s = readConvSnapshot(id);
+            if (!s) return null;
+            const meta = readIndex().find(x => x.id === id) || {};
+            return Object.assign({}, s, {
+                title: meta.title || '新会话',
+                updatedAt: meta.updatedAt || 0,
+                messageCount: meta.messageCount || ((s.chat || []).length)
+            });
+        },
         // 永久删除会话（快照 + 索引）。删除当前会话时自动切到最近的一条；
         // 若删的是最后一条则新建空会话，始终保留一个可用工作区。
         remove(id) {

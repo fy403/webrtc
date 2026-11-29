@@ -15,7 +15,9 @@
     const NAME_RE = /^[a-zA-Z0-9_-]{1,64}$/;
     const descriptors = new Map();
     const mediaHandlers = [];
-    const sttAdapters = new Map();
+    // 会话内音频注册表：get_audio_clip 录制后存 blob，transcribe_audio 按 id 取来转写。
+    // 只存在于当前页面内存，刷新即失效（blob URL 也无法跨页面）。
+    const audioStore = new Map();
     // 统一的媒体回灌队列：截图 / 音频 / 视频执行后都把界面可见的内容入队，
     // 运行时在 send() 内自动追加一次多模态追问，让模型在同一轮基于媒体结果答复。
     let pendingMedia = [];
@@ -180,24 +182,6 @@
         return image ? image.url : null;
     }
 
-    // --------------------------------------------------------------- STT 接口
-    // 本轮不实现语音输入，仅预留可插拔接口，未来 UI 可直接调用已注册的适配器。
-    function registerSTT(name, adapter) {
-        if (!name || !adapter || typeof adapter.transcribe !== 'function') {
-            throw new Error('registerSTT(name, { transcribe }) 参数不合法');
-        }
-        sttAdapters.set(name, adapter);
-        return true;
-    }
-
-    function listSTT() {
-        return Array.from(sttAdapters.keys());
-    }
-
-    function getSTT(name) {
-        return sttAdapters.get(name) || null;
-    }
-
     // -------------------------------------------------------------- 二次确认
     function safePreview(value) {
         try {
@@ -209,32 +193,21 @@
         }
     }
 
-    function describeControl(args) {
-        const action = normalizeAction(args);
-        if (action === 'json') return '向 DATA LINK 写入 JSON 命令：' + safePreview(args.command);
-        if (action === 'stop') return '把 16 个通道全部回中到 1500μs（紧急停止）';
-        if (action === 'heartbeat') return '发送一帧 RCProtocolV2 心跳帧';
-        if (action === 'video_config') return '下发视频参数：' + safePreview({
-            fps: args.fps, bitrate: args.bitrate, resolution: args.resolution
-        });
-        return '下发 16 通道 PWM 控制帧：' + safePreview(args.channels || args.channelArray);
-    }
-
     async function confirmIfNeeded(desc, args, cfg) {
         if (!desc.requiresConfirmation) return true;
-        // 高危工具始终要求确认；其它控制工具才受全局开关控制
-        if (!desc.confirmAlways && (!cfg.security || cfg.security.requireControlConfirm === false)) return true;
+        // 只有标记 confirmAlways 的高危工具（Shell）会弹确认，且不受全局开关影响
+        if (!desc.confirmAlways) return true;
         const ui = global.AIUI;
         if (!ui || typeof ui.requestConfirmation !== 'function') {
-            // 安全默认：确认界面不可用时拒绝一切写控制操作
-            console.warn(LOG, '高副作用命令被拒绝：确认界面未就绪');
+            // 安全默认：确认界面不可用时拒绝高危命令
+            console.warn(LOG, '高危命令被拒绝：确认界面未就绪');
             return false;
         }
         try {
             // 自定义确认文案本身也可能抛错，一并纳入安全默认拒绝
             const message = typeof desc.confirmDescription === 'function'
                 ? desc.confirmDescription(args)
-                : describeControl(args);
+                : safePreview(args);
             return !!(await ui.requestConfirmation({
                 title: desc.confirmTitle || '确认下发控制命令',
                 message: message,
@@ -329,7 +302,7 @@
         register({
             name: 'get_audio_clip',
             group: 'media',
-            description: '按指定秒数从远端音频通道录制压缩音频片段，优先 M4A（AAC 64kbps），浏览器不支持时降级 Opus 并在结果中标注实际格式。适合判断环境声响或电机异响；返回时长、码率与字节数，文件在界面预览/下载。',
+            description: '只录制音频、不做识别：按指定秒数从远端音频通道采集 16bit PCM WAV，返回 audioId、采样率、时长、帧数与字节数，文件在界面预览/下载。模型可直接依据附件判断声源性质（电机声/风噪/人声）；若想知道音频里说了什么，把返回的 audioId 传给 transcribe_audio，由它调用识别服务转写。',
             parameters: {
                 type: 'object',
                 properties: {
@@ -346,21 +319,26 @@
                 if (!global.AIMedia) return fail('媒体适配器 AIMedia 未加载');
                 const r = await global.AIMedia.captureAudioClip(args.durationSeconds);
                 if (!r.ok) return fail(r.reason);
+
+                // 注册音频供 transcribe_audio 按 id 取用（仅当前页面有效）
+                const audioId = 'aud_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
+                audioStore.set(audioId, { url: r.objectUrl, fileName: r.fileName, mimeType: r.mimeType, bytes: r.bytes, at: Date.now() });
+
                 return {
                     ok: true,
                     model: {
                         ok: true,
                         kind: 'audio',
-                        container: r.container,
-                        requestedContainer: 'm4a',
-                        downgraded: r.downgraded,
+                        audioId: audioId,
+                        container: 'wav',
+                        encoding: r.encoding || 'pcm_s16le',
                         mimeType: r.mimeType,
-                        bitrate: r.bitrate,
+                        sampleRate: r.sampleRate,
+                        channels: r.channels,
+                        frames: r.frames,
                         durationSeconds: +(r.durationMs / 1000).toFixed(2),
                         bytes: r.bytes,
-                        note: r.downgraded
-                            ? '浏览器 MediaRecorder 不支持 M4A（AAC），已降级为 ' + r.container + '。完整音频已作为 input_file 附件附加到本轮结果，请直接依据附件判断声音内容。'
-                            : 'M4A（AAC 64kbps）压缩音频已生成，完整音频已作为 input_file 附件附加到本轮结果，请直接依据附件判断声音内容（例如电机声、人声或静音）。'
+                        note: '16bit PCM WAV 已录制，完整音频已作为 input_file 附件附加到本轮结果，可直接判断声源；若想知道音频里说了什么，把 audioId 传给 transcribe_audio 转写。'
                     },
                     attachment: {
                         kind: 'audio',
@@ -369,6 +347,97 @@
                         fileName: r.fileName,
                         bytes: r.bytes,
                         preview: true
+                    }
+                };
+            }
+        });
+
+        register({
+            name: 'transcribe_audio',
+            group: 'media',
+            description: '把已有音频文件转写为文字，不录音：传入 get_audio_clip 返回的 audioId，调用 POST {Base URL}/v1/tools/asr 识别并返回文字；语种由服务自动识别。若返回空文本，表示未检测到可识别人声（静音/底噪/电机声），这是正常结果，不要反复重试；判断非语音声源请用 get_audio_clip。',
+            parameters: {
+                type: 'object',
+                properties: {
+                    audioId: {
+                        type: 'string',
+                        description: '由 get_audio_clip 返回的 audioId，指向当前页面已录制的音频文件（刷新后失效）'
+                    }
+                },
+                required: ['audioId'],
+                additionalProperties: false
+            },
+            timeoutMs: 180000,
+            execute: async (args, context) => {
+                const cfg = getConfig();
+                const base = String(cfg.baseURL || '').trim().replace(/\/+$/, '');
+                if (!base) return fail('未配置 Base URL，无法调用 /v1/tools/asr');
+                if (!cfg.apiKey) return fail('未配置 API Key，无法调用语音识别接口');
+
+                const audioId = String(args.audioId || '').trim();
+                if (!audioId) return fail('缺少 audioId：请先调用 get_audio_clip 录制音频');
+                const item = audioStore.get(audioId);
+                if (!item) return fail('audioId 无效或已过期（音频仅在当前页面有效），请重新调用 get_audio_clip');
+
+                const res = await fetch(item.url);
+                const blob = await res.blob();
+                if (blob.size > 8 * 1024 * 1024) return fail('音频超过 8 MiB（服务上限），请录制更短片段');
+
+                // 兼容 baseURL 已带 /v1 的情况，避免拼成 /v1/v1/tools/asr
+                const endpoint = /\/v1$/i.test(base) ? base + '/tools/asr' : base + '/v1/tools/asr';
+                const form = new FormData();
+                form.append('file', blob, item.fileName || 'audio.wav');
+
+                let asr;
+                try {
+                    const resp = await fetch(endpoint, {
+                        method: 'POST',
+                        headers: { Authorization: 'Bearer ' + cfg.apiKey },
+                        body: form,
+                        signal: context && context.config && context.config.signal
+                    });
+                    if (!resp.ok) {
+                        const reasons = {
+                            400: '音频格式不被接受（仅支持 16bit PCM WAV 或 Ogg Opus）',
+                            408: '上传超时',
+                            413: '文件超过 8 MiB',
+                            429: '并发请求超过上限，请稍后重试',
+                            503: '服务繁忙，请稍后重试',
+                            504: '识别超时，请稍后重试'
+                        };
+                        return fail('语音识别失败：HTTP ' + resp.status + ' · ' + (reasons[resp.status] || '服务返回错误'));
+                    }
+                    asr = await resp.json();
+                } catch (e) {
+                    return fail('语音识别请求失败：' + (e && e.message ? e.message : String(e)));
+                }
+                // 空文本是识别服务的正常结果（静音 / 无可识别语音 / 纯噪声），不是请求失败。
+                const transcript = asr && typeof asr.text === 'string' ? asr.text.trim() : '';
+
+                return {
+                    ok: true,
+                    model: {
+                        ok: true,
+                        kind: 'transcription',
+                        transcript: transcript,
+                        hasSpeech: !!transcript,
+                        engine: 'asr-api',
+                        endpoint: '/v1/tools/asr',
+                        requestId: asr.request_id || null,
+                        durationMs: asr.duration_ms || null,
+                        audioId: audioId,
+                        note: transcript
+                            ? '识别到文字（见 transcript），请据此回答；音频附件仅作界面核对。'
+                            : '识别请求成功但未识别到语音文字。这不代表请求失败：该段音频可能是静音、环境底噪或非语音声音（如电机声）。请直接据此说明「未检测到可识别人声」，不要反复重试本工具；如需进一步判断声源，请改用 get_audio_clip 获取音频附件。'
+                    },
+                    attachment: {
+                        kind: 'audio',
+                        url: item.url,
+                        mimeType: item.mimeType,
+                        fileName: item.fileName,
+                        bytes: item.bytes,
+                        preview: true,
+                        attachmentToModel: false
                     }
                 };
             }
@@ -421,18 +490,18 @@
         register({
             name: 'write_control_command',
             group: 'control',
-            description: '向 DATA LINK 数据控制通道写入命令。支持 16 通道 RCProtocolV2 控制帧（71 字节、1000~2000μs、中位 1500）、带 type 字段的 JSON 命令、video_config 参数下发、全通道回中停止与心跳帧。会驱动真实车辆，默认需操作者在界面二次确认。',
+            description: '向 DATA LINK 写入 RCProtocolV2 控制帧来驾驶车辆：16 通道 PWM（71 字节、1000~2000μs、中位 1500）、全通道回中停止、心跳帧。固定映射：ch1（索引0）控制前后、ch2（索引1）控制左右，其余保持 1500；前进设 ch1>1500、后退设 ch1<1500、转向设 ch2 偏离 1500。操作者要求移动时直接用本工具，无需查配置或用 Shell。控制帧直接下发、不需要二次确认（只有 Shell 工具需要授权）。',
             parameters: {
                 type: 'object',
                 properties: {
                     action: {
                         type: 'string',
-                        enum: ['control', 'json', 'stop', 'heartbeat', 'video_config'],
-                        description: 'control=控制帧；json=自定义 JSON 命令；stop=全通道回中；heartbeat=心跳；video_config=视频参数'
+                        enum: ['control', 'stop', 'heartbeat'],
+                        description: 'control=16 通道 PWM 控制帧；stop=全通道回中；heartbeat=心跳帧'
                     },
                     channels: {
                         type: 'object',
-                        description: '16 通道 PWM 值对象，键为 ch1..ch16，取值 1000~2000，缺省回中 1500'
+                        description: '16 通道 PWM 对象，键为 ch1..ch16，取值 1000~2000，缺省回中 1500。固定映射：ch1=前后（>1500 前进），ch2=左右（>1500 一个方向），其余保持 1500'
                     },
                     channelArray: {
                         type: 'array',
@@ -442,18 +511,10 @@
                     holdMs: {
                         type: 'number',
                         description: 'control 动作持续下发时长（毫秒），0 表示只发一帧，最大 10000'
-                    },
-                    command: {
-                        type: 'object',
-                        description: 'json 动作使用：必须包含非空 type 字段，例如 {"type":"custom_action","param1":"value"}'
-                    },
-                    fps: { type: 'number', description: 'video_config 动作：目标帧率 1~120' },
-                    bitrate: { type: 'number', description: 'video_config 动作：目标码率 bps，如 4000000' },
-                    resolution: { type: 'string', description: 'video_config 动作：分辨率，默认 "-1" 保持设备' }
+                    }
                 },
                 additionalProperties: false
             },
-            requiresConfirmation: true,
             timeoutMs: 20000,
             execute: async (args) => {
                 const bridge = global.RCDataChannel;
@@ -467,12 +528,6 @@
                         break;
                     case 'heartbeat':
                         result = bridge.sendHeartbeat();
-                        break;
-                    case 'video_config':
-                        result = bridge.sendVideoConfig(args.fps, args.bitrate, args.resolution);
-                        break;
-                    case 'json':
-                        result = bridge.sendCommand(args.command || {});
                         break;
                     case 'control': {
                         const channels = args.channels || args.channelArray || null;
@@ -491,9 +546,7 @@
                     model: {
                         ok: true,
                         action: action,
-                        protocol: (action === 'json' || action === 'video_config')
-                            ? 'JSON text over DataChannel'
-                            : 'RCProtocolV2 binary frame (71 bytes)',
+                        protocol: 'RCProtocolV2 binary frame (71 bytes)',
                         sentFrames: result.sent || 1,
                         bytesPerFrame: result.bytes || null,
                         commandType: result.type || null,
@@ -507,9 +560,46 @@
         });
 
         register({
+            name: 'set_video_config',
+            group: 'control',
+            description: '调整对端（车端）视频编码参数：通过 DATA LINK 下发 video_config JSON 命令，设置远端推送视频的分辨率、码率与帧率。不驱动车辆，但会立即改变你看到的画面清晰度与流畅度。直接下发、不需要二次确认（只有 Shell 工具需要授权）。',
+            parameters: {
+                type: 'object',
+                properties: {
+                    fps: { type: 'number', description: '对端视频目标帧率（fps），1~120；不填表示保持对端当前值' },
+                    bitrate: { type: 'number', description: '对端视频目标码率（bps），例如 4000000；不填表示保持对端当前值' },
+                    resolution: { type: 'string', description: '对端视频分辨率，例如 "1280x720"；"-1" 或不填表示保持对端当前值' }
+                },
+                additionalProperties: false
+            },
+            timeoutMs: 20000,
+            execute: async (args) => {
+                const bridge = global.RCDataChannel;
+                if (!bridge) return fail('控制通道桥接层未就绪：请确认主页 DATA LINK 模块已加载完成');
+                if (typeof bridge.sendVideoConfig !== 'function') return fail('桥接层未提供 sendVideoConfig');
+                const result = bridge.sendVideoConfig(args.fps, args.bitrate, args.resolution);
+                if (!result || result.ok === false) {
+                    return fail(result && result.reason ? result.reason : '数据通道未连接或发送失败');
+                }
+                return {
+                    ok: true,
+                    model: {
+                        ok: true,
+                        protocol: 'JSON text over DataChannel (video_config)',
+                        fps: args.fps == null ? null : args.fps,
+                        bitrate: args.bitrate == null ? null : args.bitrate,
+                        resolution: args.resolution == null ? null : args.resolution,
+                        note: '已向对端下发视频参数（video_config），将调整对端推送视频的分辨率/码率/帧率；实际生效值由对端决定，可抓一帧截图确认画质与流畅度变化。'
+                    },
+                    attachment: null
+                };
+            }
+        });
+
+        register({
             name: 'write_shell_command',
             group: 'control',
-            description: '向 CMD LINK 命令通道写入一条 Shell 命令，在车端远程 Shell 终端执行（等价在终端输入并回车）。高危操作：每次执行都会弹出二次确认，操作者确认后才会发送；一次只允许一条命令。',
+            description: '向 CMD LINK 命令通道写入一条 Shell 命令，在车端远程 Shell 执行，仅用于调试与运维车载系统（查磁盘/进程/日志等）。禁止用于控制车辆、探测控制通道或读取控制配置——通道映射是固定的（ch1 前后、ch2 左右），驾驶请用 write_control_command。高危操作：每次都弹出二次确认，一次只允许一条命令。',
             parameters: {
                 type: 'object',
                 properties: {
@@ -576,8 +666,7 @@
 
     function normalizeAction(args) {
         const a = (typeof args.action === 'string') ? args.action.toLowerCase() : '';
-        if (['control', 'json', 'stop', 'heartbeat', 'video_config'].indexOf(a) >= 0) return a;
-        if (args.command && typeof args.command === 'object') return 'json';
+        if (['control', 'stop', 'heartbeat'].indexOf(a) >= 0) return a;
         return 'control';
     }
 
@@ -625,7 +714,7 @@
     // 浏览器直传 /files 会被 CORS 或代理缺失阻断，且 file:// 下 origin 为 null 更容易失败。
     async function attachmentToParts(model, attachment, ctx) {
         const parts = [{ type: 'input_text', text: JSON.stringify(model || {}) }];
-        if (!attachment || !attachment.url) return parts;
+        if (!attachment || !attachment.url || attachment.attachmentToModel === false) return parts;
         const dataUrl = await readAsDataUrl(attachment.url);
         if (!dataUrl) {
             parts.push({ type: 'input_text', text: '[媒体读取失败，模型无法读取该附件内容]' });
@@ -679,9 +768,6 @@
         toResponsesTools: toResponsesTools,
         executeDirect: executeDirect,
         queueVision: queueVision,
-        consumeVision: consumeVision,
-        registerSTT: registerSTT,
-        listSTT: listSTT,
-        getSTT: getSTT
+        consumeVision: consumeVision
     };
 })(window);

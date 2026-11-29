@@ -386,7 +386,9 @@ async function send(text) {
                 } catch (e) {
                     args = {};
                 }
-                emit('aiagent:tool-call', { name, args });
+                // callId 用于区分同名工具的多次调用（UI 卡片 key 与附件归属）
+                const callId = call && call.call_id ? call.call_id : null;
+                emit('aiagent:tool-call', { name, args, callId });
                 let executed;
                 try {
                     executed = await window.AITools.executeDirect(name, args, {
@@ -407,12 +409,13 @@ async function send(text) {
                 }
                 emit('aiagent:tool-output', {
                     name,
+                    callId,
                     output: executed.model && executed.model.ok !== false
                         ? 'ok' : (executed.model && executed.model.error) || 'failed'
                 });
                 if (executed.attachment) {
                     emit('aiagent:attachment', {
-                        toolName: name, attachment: executed.attachment, at: Date.now()
+                        toolName: name, callId: callId, attachment: executed.attachment, at: Date.now()
                     });
                 }
                 inputItems.push({
@@ -505,7 +508,6 @@ function getRuntimeInfo() {
         ready: !!client,
         protocol: 'responses',
         tools: window.AITools ? window.AITools.list().map(t => t.name) : [],
-        stt: window.AITools ? window.AITools.listSTT() : [],
         mediaSources: window.AIMedia ? window.AIMedia.listMediaSources() : [],
         spec: PACKAGE,
         sessionId: null

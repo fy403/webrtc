@@ -33,6 +33,7 @@
     let usageProgress = null;
     let usageDetail = null;
     let convList = null;
+    let convSelectAll = null;
 
     const USAGE_CIRCUMFERENCE = 2 * Math.PI * 14;   // 圆环 r=14 的周长
 
@@ -98,6 +99,12 @@
         '          <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/>',
         '          <path d="M3 3v5h5"/>',
         '          <path d="M12 7v5l3 2"/>',
+        '        </svg>',
+        '      </button>',
+        '      <button class="ai-icon-btn ai-share-btn" type="button" data-action="share" title="分享当前会话（复制全部对话到剪贴板）" aria-label="分享当前会话">',
+        '        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">',
+        '          <circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/>',
+        '          <path d="M8.6 10.5l6.8-4M8.6 13.5l6.8 4"/>',
         '        </svg>',
         '      </button>',
         '      <button class="ai-new-btn" type="button" data-action="new" title="新建会话">＋</button>',
@@ -264,6 +271,9 @@
     }
 
     // ------------------------------------------------------------ 历史会话列表
+    // 勾选的会话 id（默认全选；新增会话自动勾选，删除后自动移除）
+    const selectedConvIds = new Set();
+
     function formatConvTime(ts) {
         const d = new Date(Number(ts) || Date.now());
         const pad = (n) => String(n).padStart(2, '0');
@@ -271,16 +281,62 @@
             pad(d.getHours()) + ':' + pad(d.getMinutes());
     }
 
+    function syncSelectAll(list) {
+        if (!convSelectAll) return;
+        const ids = list.map(x => x.id);
+        convSelectAll.checked = ids.length > 0 && ids.every(id => selectedConvIds.has(id));
+        convSelectAll.indeterminate = !convSelectAll.checked && ids.some(id => selectedConvIds.has(id));
+    }
+
     function renderConversationList() {
         if (!convList) return;
         convList.textContent = '';
-        const head = document.createElement('div');
-        head.className = 'ai-conv-head';
-        head.textContent = '历史会话';
-        convList.appendChild(head);
-
         const list = (global.AIAgent && global.AIAgent.listConversations)
             ? global.AIAgent.listConversations() : [];
+
+        // 默认全选：首次出现或新会话自动加入，已删除的移出
+        const ids = list.map(x => x.id);
+        ids.forEach(id => { if (!selectedConvIds.has(id)) selectedConvIds.add(id); });
+        Array.from(selectedConvIds).forEach(id => {
+            if (ids.indexOf(id) < 0) selectedConvIds.delete(id);
+        });
+
+        const head = document.createElement('div');
+        head.className = 'ai-conv-head';
+        const label = document.createElement('label');
+        label.className = 'ai-conv-select-all';
+        convSelectAll = document.createElement('input');
+        convSelectAll.type = 'checkbox';
+        convSelectAll.checked = ids.length > 0 && ids.every(id => selectedConvIds.has(id));
+        convSelectAll.addEventListener('change', () => {
+            ids.forEach(id => {
+                if (convSelectAll.checked) selectedConvIds.add(id);
+                else selectedConvIds.delete(id);
+            });
+            renderConversationList();
+        });
+        const labelText = document.createElement('span');
+        labelText.textContent = '全选';
+        label.appendChild(convSelectAll);
+        label.appendChild(labelText);
+        head.appendChild(label);
+
+        const shareBtn = document.createElement('button');
+        shareBtn.type = 'button';
+        shareBtn.className = 'ai-conv-share';
+        shareBtn.textContent = '分享';
+        shareBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            shareConversations();
+        });
+        head.appendChild(shareBtn);
+
+        const count = document.createElement('span');
+        count.className = 'ai-conv-count';
+        count.textContent = '历史会话 · ' + ids.length;
+        head.appendChild(count);
+        convList.appendChild(head);
+
         if (!list.length) {
             const empty = document.createElement('div');
             empty.className = 'ai-conv-empty';
@@ -292,6 +348,18 @@
             const title = conv.title || '新会话';
             const row = document.createElement('div');
             row.className = 'ai-conv-item' + (conv.current ? ' is-current' : '');
+
+            const pick = document.createElement('input');
+            pick.type = 'checkbox';
+            pick.className = 'ai-conv-pick';
+            pick.checked = selectedConvIds.has(conv.id);
+            pick.setAttribute('aria-label', '选择会话：' + title);
+            pick.addEventListener('change', (e) => {
+                e.stopPropagation();
+                if (pick.checked) selectedConvIds.add(conv.id);
+                else selectedConvIds.delete(conv.id);
+                syncSelectAll(list);
+            });
 
             const open = document.createElement('button');
             open.type = 'button';
@@ -327,10 +395,77 @@
                 renderConversationList();
             });
 
+            row.appendChild(pick);
             row.appendChild(open);
             row.appendChild(del);
             convList.appendChild(row);
         });
+    }
+
+    // 把勾选会话的完整对话记录复制到剪贴板（Markdown 文本）
+    async function shareConversations() {
+        if (!selectedConvIds.size) {
+            addSystem('请先勾选要分享的会话。');
+            return;
+        }
+        const store = global.AIConversationStore;
+        if (!store) {
+            addSystem('分享失败：会话存储不可用。');
+            return;
+        }
+        const chunks = [];
+        const lines = ['# AI 对话记录导出', ''];
+        const list = (global.AIAgent && global.AIAgent.listConversations)
+            ? global.AIAgent.listConversations() : [];
+        list.forEach(conv => {
+            if (!selectedConvIds.has(conv.id)) return;
+            const snap = store.snapshot(conv.id);
+            if (!snap) return;
+            chunks.push(snap);
+            const title = conv.title || snap.title || '新会话';
+            lines.push('## ' + title, '');
+            lines.push('> 更新：' + formatConvTime(conv.updatedAt) + ' · ' +
+                ((snap.chat || []).length) + ' 条消息', '');
+            (snap.chat || []).forEach(msg => {
+                const role = msg.role === 'user' ? '用户' : (msg.role === 'assistant' ? '助手' : '系统');
+                lines.push('**' + role + '**：' + String(msg.text == null ? '' : msg.text).trim(), '');
+                (msg.tools || []).forEach(t => {
+                    lines.push('- 工具调用：`' + String(t.name || 'tool') + '`' +
+                        (t.result ? ' → ' + truncate(String(t.result), 200) : ''));
+                });
+                if ((msg.tools || []).length) lines.push('');
+            });
+            lines.push('---', '');
+        });
+        if (!chunks.length) {
+            addSystem('分享失败：选中的会话没有可导出的内容。');
+            return;
+        }
+        const text = lines.join('\n').trim() + '\n';
+        let ok = false;
+        try {
+            if (global.navigator && navigator.clipboard && navigator.clipboard.writeText) {
+                await navigator.clipboard.writeText(text);
+                ok = true;
+            }
+        } catch (e) { /* 权限被拒时走兜底 */ }
+        if (!ok) {
+            // file:// 下 Clipboard API 常被拒，用隐藏 textarea + execCommand 兜底
+            try {
+                const ta = document.createElement('textarea');
+                ta.value = text;
+                ta.style.position = 'fixed';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.select();
+                ok = !!(document.execCommand && document.execCommand('copy'));
+                document.body.removeChild(ta);
+            } catch (e) { ok = false; }
+        }
+        if (convList) convList.hidden = true;
+        addSystem(ok
+            ? '已复制 ' + chunks.length + ' 个会话的对话记录到剪贴板。'
+            : '复制失败：浏览器拒绝了剪贴板访问，请检查站点权限。');
     }
 
     function toggleConversationList() {
@@ -526,7 +661,7 @@
             '「抓一张当前画面截图，看看前方有什么」',
             '「录 3 秒音频 / 视频片段」',
             '「把 16 通道全部回中，停车」',
-            '控制类操作会先弹出二次确认，不会擅自驱动车辆。'
+            'Shell 命令会先弹出二次确认；控制帧直接下发。'
         ].forEach(t => {
             const li = document.createElement('li');
             li.textContent = t;
@@ -696,17 +831,22 @@
         scrollToBottom();
     }
 
-    function updateLastTool(name, patch) {
+    function updateLastTool(name, patch, callId) {
         if (!activeHistoryId || !global.AIChatHistory) return;
         const list = global.AIChatHistory.get();
         const entry = list.find(x => x.id === activeHistoryId);
         if (!entry) return;
         const tools = Array.isArray(entry.tools) ? entry.tools.slice() : [];
-        for (let i = tools.length - 1; i >= 0; i--) {
-            if (tools[i].name === name) {
-                tools[i] = Object.assign({}, tools[i], patch);
-                break;
+        let idx = -1;
+        if (callId) idx = tools.findIndex(t => t && t.callId === callId);
+        if (idx < 0) {
+            // 回退：最后一个同名且仍未完成的条目
+            for (let i = tools.length - 1; i >= 0; i--) {
+                if (tools[i].name === name && tools[i].status !== 'done') { idx = i; break; }
             }
+        }
+        if (idx >= 0) {
+            tools[idx] = Object.assign({}, tools[idx], patch);
         }
         global.AIChatHistory.update(activeHistoryId, { tools: tools });
     }
@@ -715,6 +855,7 @@
         if (!messages) return;
         if (!activeBubble) beginAssistant();
         const entry = { name: detail.name || 'tool', args: detail.args, status: 'running' };
+        if (detail.callId) entry.callId = detail.callId;
         const card = createToolCard(entry);
         // 挂到助手气泡之前的工具列表，多个 function call 并列显示
         const parent = activeBubble ? activeBubble.parentElement : null;
@@ -722,7 +863,10 @@
         if (list) list.appendChild(card);
         else if (parent) parent.insertBefore(card, activeBubble);
         else messages.appendChild(card);
-        toolCards.set(entry.name, card);
+        // 用 callId 作 key，避免同名工具多次调用时卡片引用互相覆盖
+        const cardKey = detail.callId || ('auto:' + entry.name + ':' + Date.now());
+        card.dataset.callKey = cardKey;
+        toolCards.set(cardKey, card);
         if (global.AIChatHistory) {
             const record = global.AIChatHistory.appendTool(activeHistoryId, entry);
             if (!record) global.AIChatHistory.add({ role: 'system', text: '调用工具：' + entry.name });
@@ -732,7 +876,18 @@
 
     function onToolOutput(detail) {
         const name = detail.name || 'tool';
-        const card = toolCards.get(name);
+        const cardKey = detail.callId || ('auto:' + name);
+        let card = toolCards.get(cardKey);
+        if (!card && detail.callId) {
+            // 兼容事件顺序异常：按 callKey 在当前消息里找
+            card = messages ? messages.querySelector('.ai-tool-card[data-call-key="' + CSS.escape(detail.callId) + '"]') : null;
+        }
+        if (!card) {
+            // 最后回退：最后一同名且仍在执行的卡片
+            const all = messages ? [...messages.querySelectorAll('.ai-tool-card')].reverse() : [];
+            card = all.find(c => c.dataset.status === 'running' &&
+                c.querySelector('.ai-tool-name') && c.querySelector('.ai-tool-name').textContent === name) || null;
+        }
         const summary = truncate(String(detail.output == null ? '' : detail.output), 500);
         if (card) {
             card.dataset.status = 'done';
@@ -750,7 +905,7 @@
                 result.textContent = summary;
             }
         }
-        updateLastTool(name, { status: 'done', result: summary });
+        updateLastTool(name, { status: 'done', result: summary }, detail.callId);
         scrollToBottom();
     }
 
@@ -759,14 +914,88 @@
         if (!att) return;
         // 附件只放进对应工具 chip 的折叠详情，不在对话流里单独铺开
         const name = detail.toolName;
-        let card = toolCards.get(name);
+        let card = detail.callId ? toolCards.get(detail.callId) : null;
+        if (!card && detail.callId && messages) {
+            card = messages.querySelector('.ai-tool-card[data-call-key="' + CSS.escape(detail.callId) + '"]');
+        }
         if (!card) {
-            const all = messages ? messages.querySelectorAll('.ai-tool-card') : [];
-            card = all.length ? all[all.length - 1] : null;
+            const all = messages ? [...messages.querySelectorAll('.ai-tool-card')].reverse() : [];
+            card = all.find(c => c.querySelector('.ai-tool-name') &&
+                c.querySelector('.ai-tool-name').textContent === name) || (all.length ? all[0] : null);
         }
         const box = card ? card.querySelector('.ai-tool-detail') : null;
         if (box) renderAttachment(box, att);
         scrollToBottom();
+    }
+
+    // ------------------------------------------------------------ 分享会话
+    function formatConversation() {
+        const list = global.AIChatHistory ? global.AIChatHistory.get() : [];
+        if (!list.length) return '';
+        const lines = [];
+        const title = (global.AIConversationStore && global.AIAgent && global.AIAgent.listConversations)
+            ? (global.AIAgent.listConversations().find(x => x.current) || {}).title : null;
+        lines.push('# AI Agent 会话记录');
+        if (title) lines.push('', '会话：' + title);
+        lines.push('导出时间：' + new Date().toLocaleString(), '');
+
+        const roleLabel = { user: '我', assistant: 'AI', system: '系统' };
+        list.forEach(entry => {
+            const label = roleLabel[entry.role] || entry.role || '消息';
+            const time = entry.at ? new Date(entry.at).toLocaleString() : '';
+            lines.push('## ' + label + (time ? ' · ' + time : ''));
+            const text = String(entry.text == null ? '' : entry.text).trim();
+            if (text) lines.push(text);
+
+            const tools = Array.isArray(entry.tools) ? entry.tools : [];
+            tools.forEach(t => {
+                if (!t || !t.name) return;
+                const status = t.status === 'done' ? '完成' : (t.status === 'error' ? '失败' : '执行中');
+                lines.push('', '- 工具：' + t.name + '（' + status + '）');
+                if (t.args !== undefined && t.args !== null) {
+                    lines.push('  - 参数：' + safeJson(t.args));
+                }
+                if (t.result) {
+                    lines.push('  - 结果：' + String(t.result));
+                }
+            });
+            lines.push('');
+        });
+        return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
+    }
+
+    async function copyText(text) {
+        try {
+            if (global.navigator && navigator.clipboard && navigator.clipboard.writeText) {
+                await navigator.clipboard.writeText(text);
+                return true;
+            }
+        } catch (e) { /* 走下面的回退 */ }
+        try {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.setAttribute('readonly', '');
+            ta.style.position = 'fixed';
+            ta.style.left = '-9999px';
+            document.body.appendChild(ta);
+            ta.select();
+            const ok = document.execCommand && document.execCommand('copy');
+            document.body.removeChild(ta);
+            return !!ok;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    async function shareConversation() {
+        const text = formatConversation();
+        if (!text) {
+            addSystem('当前会话没有可分享的对话记录。');
+            return;
+        }
+        const ok = await copyText(text);
+        if (ok) addSystem('已复制当前会话的全部对话记录到剪贴板。');
+        else addSystem('复制失败：浏览器不允许访问剪贴板，请检查站点权限。');
     }
 
     // ------------------------------------------------------------ 发送与停止
@@ -871,6 +1100,7 @@
                 if (action === 'close') closePanel();
                 else if (action === 'config') openConfig();
                 else if (action === 'history') toggleConversationList();
+                else if (action === 'share') shareConversation();
                 else if (action === 'new') doNewSession();
             });
         });

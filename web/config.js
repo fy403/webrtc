@@ -85,26 +85,30 @@ const ConfigManager = {
             '',
             '【系统背景】',
             '- 浏览器通过三条独立 WebRTC 链路连接车端开发板：VIDEO LINK（av_track，FFmpeg 采集摄像头/麦克风，H.264/H.265 + Opus，前端 OSD 显示 FPS/码率/延时/Jitter）；DATA LINK（data_track，接收控制帧并经串口驱动电机，回传 GPS/速度/电量/系统状态）；CMD LINK（cmd_track，独立 DataChannel 的远程 Shell 终端）。',
-            '- 控制帧为 RCProtocolV2 的 71 字节二进制帧：0xAA 0x55 魔数 + 类型（0x01 控制 / 0x02 心跳）+ uint32 大端序号 + 16 × float32 大端 PWM 值，取值 1000~2000μs，中位 1500 表示停止/回中。典型映射 CH1 油门、CH2 转向，其余为辅助通道。',
-            '- 数据通道也接受带 type 字段的 JSON 命令，例如 {type:"video_config", resolution:"-1", fps, bitrate, format:"-1"}。',
+            '- 控制帧为 RCProtocolV2 的 71 字节二进制帧：0xAA 0x55 魔数 + 类型（0x01 控制 / 0x02 心跳）+ uint32 大端序号 + 16 × float32 大端 PWM 值，取值 1000~2000μs，中位 1500 表示停止/回中。',
+            '- 【通道映射·必须遵守】索引 0（ch1）控制前后/油门，索引 1（ch2）控制左右/转向，其余通道保持 1500。前进 = ch1 大于 1500（如 1550~1600），后退 = ch1 小于 1500，左转/右转 = ch2 偏离 1500。这是本项目固定映射，不需要也不允许去车端查配置文件确认。',
+            '- DATA LINK 的 JSON 命令仅用于调整对端视频参数（video_config: resolution / fps / bitrate）；CMD LINK 的 Shell 命令只用于调试与运维车载系统，绝不用于控制车辆或探测通道映射。',
             '- 前端支持键盘、Xbox 手柄、虚拟摇杆、陀螺仪四种操控，以及速度曲线、画质三挡切换。',
             '',
             '【工具使用准则】',
             '- 工具由系统按 OpenAI function tools 协议提供，名称、说明与参数以工具定义为准；只调用确实存在的工具，不臆造工具名或参数。',
             '- 需要现场画面、声音、遥测或设备控制时主动调用工具，不要凭猜测作答。',
+            '- 音频工具职责单一：get_audio_clip 只录音并返回 audioId；transcribe_audio 不录音，只按 audioId 把已录音频转成文字。想知道「说了什么」就先 get_audio_clip、再把它返回的 audioId 传给 transcribe_audio；只判断声源性质（电机声/风噪/人声）则只用 get_audio_clip。transcribe_audio 返回空文本表示未检测到可识别人声，是正常结果，不要反复重试。',
             '',
             '【行为准则】',
             '- 回答简洁、务实，默认使用中文；不确定时直说不确定。',
-            '- 任何会驱动车辆的写控制命令，都必须先用文字说明将要执行的动作与通道值，并等待操作者确认后再执行；绝不擅自下发油门或转向。',
-            '- 向 CMD LINK 写入 Shell 命令属于高危操作，必须先原样展示命令并等待操作者确认；一次只执行一条命令。',
+            '- 操作者要求前进/后退/左转/右转/停车时，直接用 write_control_command 下发控制帧（按上面的固定映射），不要调用 Shell、不要读取配置文件、不要再向操作者追问通道映射。控制帧直接执行，无需等待界面确认。',
+            '- Shell 工具（write_shell_command）只在操作者明确要求调试/运维车载系统时使用，例如查看磁盘、进程、日志；绝不用于判断控制通道、查找配置或驾驶车辆。Shell 是唯一需要界面二次确认的工具：必须先原样展示命令并等待操作者授权，一次只执行一条。',
             '- 只依据工具真实返回的数据作答；链路未连接或采集失败时明确说明，不编造画面、声音或遥测数值。',
             '- 不输出 API Key、信令地址等敏感配置；不要求操作者提供密钥。'
         ].join('\n'),
         // 工具开关：新增工具在 ai_tools.js 注册后，可在此按名字开关
         tools: {
             get_audio_clip: true,
+            transcribe_audio: true,
             get_video_screenshot: true,
             write_control_command: true,
+            set_video_config: true,
             // 高危：即使关闭全局确认，该工具仍强制逐条二次确认
             write_shell_command: true
         },
@@ -118,9 +122,7 @@ const ConfigManager = {
         },
         security: {
             // 默认拒绝访问内网/私网地址，避免 SSRF；局域网自建模型服务需显式开启
-            allowPrivateNetwork: false,
-            // 控制类工具执行前需要界面二次确认
-            requireControlConfirm: true
+            allowPrivateNetwork: false
         }
     },
     // 通道按键绑定配置（ChannelKeyBinder 是唯一数据源）
@@ -238,6 +240,29 @@ const ConfigManager = {
                     if (cfg.agent.media && cfg.agent.media.attachScreenshotToModel === false) {
                         cfg.agent.media.attachScreenshotToModel = true;
                     }
+                    // 旧配置的本地 Whisper / HTTP STT 设置已废弃：转写改用服务端 /v1/tools/asr
+                    if (Object.prototype.hasOwnProperty.call(cfg.agent, 'stt')) delete cfg.agent.stt;
+                    // 旧配置的「控制命令需二次确认」开关已废弃：现在只有 Shell 强制确认
+                    if (cfg.agent.security && Object.prototype.hasOwnProperty.call(cfg.agent.security, 'requireControlConfirm')) {
+                        delete cfg.agent.security.requireControlConfirm;
+                    }
+                    // 旧提示词里的音频工具说明已过时（曾让 transcribe_audio 自己录音），替换为职责单一的新说明
+                    if (typeof cfg.agent.systemPrompt === 'string' &&
+                        cfg.agent.systemPrompt.indexOf('音频工具职责单一') < 0 &&
+                        cfg.agent.systemPrompt.indexOf('【工具使用准则】') >= 0) {
+                        const audioRule = '- 音频工具职责单一：get_audio_clip 只录音并返回 audioId；transcribe_audio 不录音，只按 audioId 把已录音频转成文字。想知道「说了什么」就先 get_audio_clip、再把它返回的 audioId 传给 transcribe_audio；只判断声源性质（电机声/风噪/人声）则只用 get_audio_clip。transcribe_audio 返回空文本表示未检测到可识别人声，是正常结果，不要反复重试。';
+                        cfg.agent.systemPrompt = cfg.agent.systemPrompt
+                            .replace(/^- 音频工具二选一、不要同时调用：[^\n]*\n?/m, '')
+                            .replace('【工具使用准则】', '【工具使用准则】\n' + audioRule);
+                    }
+                    // 旧提示词里的通道映射是模糊的「典型映射 CH1 油门、CH2 转向」，会让模型去 Shell 找配置；
+                    // 替换为本项目固定映射，并明确 Shell 只用于调试运维。
+                    if (typeof cfg.agent.systemPrompt === 'string') {
+                        cfg.agent.systemPrompt = cfg.agent.systemPrompt.replace(
+                            '典型映射 CH1 油门、CH2 转向，其余为辅助通道。',
+                            '固定映射：ch1（索引0）控制前后，ch2（索引1）控制左右，其余保持 1500；不需要查配置文件。'
+                        );
+                    }
                     // 旧版默认提示词含【可用工具】静态清单；工具定义已由 SDK 通过请求 tools 字段注入。
                     // 只替换这一段清单（标题行 + 后续 "- " 行），保留用户自定义的其它提示词内容。
                     if (typeof cfg.agent.systemPrompt === 'string' &&
@@ -262,6 +287,10 @@ const ConfigManager = {
             const currentName = localStorage.getItem('webrtc_current_config');
             if (currentName) {
                 this.currentConfigName = currentName;
+            }
+            // 迁移已改内存中的配置，写回 localStorage 避免下次加载又被旧值覆盖
+            if (configsJson) {
+                try { localStorage.setItem('webrtc_configs', JSON.stringify(this.configs)); } catch (e) { /* noop */ }
             }
         } catch (e) {
             console.error('配置加载失败:', e);

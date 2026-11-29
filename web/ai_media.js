@@ -17,8 +17,6 @@
         maxRecordSeconds: 30,
         screenshotMaxEdge: 1280,
         screenshotQuality: 0.8,
-        // 压缩音频码率：64kbps 足以辨认环境声与电机异响，同时显著小于 PCM WAV
-        audioBitrate: 64000,
         // 保留给底层 captureVideoClip 扩展使用（视频片段工具已从工具层移除）
         preferMp4: true,
         attachScreenshotToModel: true
@@ -377,106 +375,11 @@
         }
     }
 
-    // ------------------------------------------------------- 压缩音频片段（M4A 优先）
-    // MediaRecorder 直接录远端音轨，优先 AAC-in-MP4（m4a）；不支持时降级 Opus 并如实标注。
-    // 浏览器原生没有 MP3 编码器（能播放但不能录），所以不再探测 audio/mpeg。
-    // audioBitsPerSecond 做有损压缩，默认 64kbps。
-    function pickAudioMimeType() {
-        if (typeof MediaRecorder === 'undefined' || !MediaRecorder.isTypeSupported) return '';
-        const candidates = [
-            'audio/mp4;codecs=mp4a.40.2',
-            'audio/mp4',
-            'audio/webm;codecs=opus',
-            'audio/ogg;codecs=opus',
-            'audio/webm'
-        ];
-        for (const type of candidates) {
-            if (MediaRecorder.isTypeSupported(type)) return type;
-        }
-        return '';
-    }
-
+    // ------------------------------------------------------- 音频片段（16bit PCM WAV）
+    // 统一为 WAV：既是界面可播放的附件格式，也是 DeepSeek /v1/tools/asr 接受的输入格式。
+    // captureAudioPcm 已实现 AudioWorklet 优先、ScriptProcessor 降级与 mono 16bit WAV 编码。
     async function captureAudioClip(durationSeconds) {
-        const cfg = config();
-        const seconds = clamp(durationSeconds, 0.1, cfg.maxRecordSeconds, 3);
-        const src = activeSource();
-        const tracks = typeof src.getAudioTracks === 'function' ? src.getAudioTracks() : [];
-        if (!tracks.length) {
-            return { ok: false, reason: '远端音频轨道不可用：VIDEO LINK 未连接或车端未推送 Opus 音轨' };
-        }
-        if (typeof MediaRecorder === 'undefined') {
-            return { ok: false, reason: '当前浏览器不支持 MediaRecorder，无法录制压缩音频' };
-        }
-
-        // 仅借用远端 track，结束时只 removeTrack、绝不 stop
-        const stream = new MediaStream();
-        stream.addTrack(tracks[0]);
-        const mimeType = pickAudioMimeType();
-        const bitrate = clamp(cfg.audioBitrate, 16000, 320000, 64000);
-
-        let recorder;
-        try {
-            recorder = mimeType
-                ? new MediaRecorder(stream, { mimeType: mimeType, audioBitsPerSecond: bitrate })
-                : new MediaRecorder(stream, { audioBitsPerSecond: bitrate });
-        } catch (e) {
-            return { ok: false, reason: '音频录制器创建失败：' + (e && e.message ? e.message : String(e)) };
-        }
-
-        const chunks = [];
-        return new Promise(resolve => {
-            let settled = false;
-            const finish = (result) => {
-                if (settled) return;
-                settled = true;
-                stream.getTracks().forEach(t => {
-                    try { stream.removeTrack(t); } catch (e) { /* noop */ }
-                });
-                resolve(result);
-            };
-
-            recorder.ondataavailable = (e) => {
-                if (e.data && e.data.size > 0) chunks.push(e.data);
-            };
-            recorder.onerror = () => finish({ ok: false, reason: '音频录制过程中发生错误' });
-            recorder.onstop = () => {
-                if (!chunks.length) {
-                    finish({ ok: false, reason: '未采集到音频数据，请确认远端音轨正在推送' });
-                    return;
-                }
-                const actualMime = chunks[0].type || mimeType || 'audio/mp4';
-                const isM4a = /mp4|m4a/i.test(actualMime);
-                const container = isM4a ? 'm4a'
-                    : (/ogg/i.test(actualMime) ? 'ogg'
-                    : (/mpeg|mp3/i.test(actualMime) ? 'mp3' : 'webm'));
-                const blob = new Blob(chunks, { type: actualMime });
-                finish({
-                    ok: true,
-                    kind: 'audio',
-                    mimeType: actualMime,
-                    container: container,
-                    requestedContainer: 'm4a',
-                    downgraded: !isM4a,
-                    bitrate: bitrate,
-                    durationMs: Math.round(seconds * 1000),
-                    bytes: blob.size,
-                    objectUrl: makeObjectUrl(blob),
-                    fileName: 'ai_audio_' + stamp() + '.' + container
-                });
-            };
-
-            try {
-                recorder.start(200);
-            } catch (e) {
-                finish({ ok: false, reason: '音频录制启动失败：' + (e && e.message ? e.message : String(e)) });
-                return;
-            }
-            setTimeout(() => {
-                if (recorder.state !== 'inactive') {
-                    try { recorder.stop(); } catch (e) { /* onstop 兜底 */ }
-                }
-            }, seconds * 1000);
-        });
+        return captureAudioPcm(durationSeconds);
     }
 
     // ------------------------------------------------------- 视频片段 / 截图

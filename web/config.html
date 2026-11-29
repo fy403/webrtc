@@ -343,9 +343,11 @@
             <div class="form-group">
                 <label class="form-label">启用的函数工具</label>
                 <div class="ai-tools-grid">
-                    <label class="vis-toggle"><input type="checkbox" id="agentTool_get_audio_clip" checked> 录制压缩音频 (M4A)</label>
+                    <label class="vis-toggle"><input type="checkbox" id="agentTool_get_audio_clip" checked> 录制音频 (16bit WAV)</label>
+                    <label class="vis-toggle"><input type="checkbox" id="agentTool_transcribe_audio" checked> 转写已有音频为文字（服务端 ASR）</label>
                     <label class="vis-toggle"><input type="checkbox" id="agentTool_get_video_screenshot" checked> 抓取视频截图</label>
-                    <label class="vis-toggle"><input type="checkbox" id="agentTool_write_control_command" checked> 写入控制命令</label>
+                    <label class="vis-toggle"><input type="checkbox" id="agentTool_write_control_command" checked> 写入控制帧（PWM / 回中 / 心跳）</label>
+                    <label class="vis-toggle"><input type="checkbox" id="agentTool_set_video_config" checked> 调整对端视频参数（分辨率/码率/帧率）</label>
                     <label class="vis-toggle"><input type="checkbox" id="agentTool_write_shell_command" checked> 写入 Shell 命令（高危）</label>
                 </div>
                 <div class="help-text">在 ai_tools.js 注册的新工具会出现在运行时，可在此按需开关；Shell 命令始终逐条二次确认</div>
@@ -367,11 +369,19 @@
             <div class="config-grid">
                 <div class="form-group">
                     <label class="form-label">音频压缩</label>
-                    <div class="help-text">固定为 M4A / AAC 64kbps（不支持时降级 Opus）；截图固定作为视觉输入回传模型，均无需配置</div>
+                    <div class="help-text">音频固定为 16bit PCM WAV；截图固定作为视觉输入回传模型，均无需配置</div>
                 </div>
                 <div class="form-group">
-                    <label class="vis-toggle"><input type="checkbox" id="agentRequireControlConfirm" checked> 控制命令需二次确认</label>
-                    <div class="help-text">写控制类工具会驱动车辆，强烈建议保持开启</div>
+                    <label class="form-label">命令授权</label>
+                    <div class="help-text">控制帧与对端视频参数直接执行；只有 Shell 命令强制逐条二次确认，无需配置</div>
+                </div>
+            </div>
+
+            <div class="ai-config-subtitle">语音识别</div>
+            <div class="config-grid">
+                <div class="form-group">
+                    <label class="form-label">转写接口</label>
+                    <div class="help-text">POST {Base URL}/v1/tools/asr，使用上方 Base URL 与 API Key；语种由服务自动识别，无需配置</div>
                 </div>
             </div>
 
@@ -1090,8 +1100,8 @@
 
         // ==================== AI Agent 配置表单 ====================
         const AI_TOOL_IDS = [
-            'get_audio_clip', 'get_video_screenshot',
-            'write_control_command', 'write_shell_command'
+            'get_audio_clip', 'transcribe_audio', 'get_video_screenshot',
+            'write_control_command', 'set_video_config', 'write_shell_command'
         ];
 
         function aiById(id) {
@@ -1134,7 +1144,6 @@
             aiSetValue('agentScreenshotQuality', media.screenshotQuality);
 
             const security = cfg.security || {};
-            aiSetChecked('agentRequireControlConfirm', security.requireControlConfirm, true);
             aiSetChecked('agentAllowPrivateNetwork', security.allowPrivateNetwork, false);
 
             const keyInput = aiById('agentApiKey');
@@ -1207,8 +1216,7 @@
                     attachScreenshotToModel: true
                 },
                 security: {
-                    allowPrivateNetwork: aiReadChecked('agentAllowPrivateNetwork', false),
-                    requireControlConfirm: aiReadChecked('agentRequireControlConfirm', true)
+                    allowPrivateNetwork: aiReadChecked('agentAllowPrivateNetwork', false)
                 }
             };
         }

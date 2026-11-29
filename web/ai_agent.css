@@ -663,7 +663,8 @@
 }
 
 /* ------------------------------------------------------- 历史会话与新建 */
-.ai-history-btn svg {
+.ai-history-btn svg,
+.ai-share-btn svg {
     width: 15px;
     height: 15px;
 }
@@ -714,6 +715,9 @@
 }
 
 .ai-conv-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
     font-size: 11px;
     font-weight: 600;
     letter-spacing: 1px;
@@ -721,6 +725,51 @@
     padding: 4px 8px 8px;
     border-bottom: 1px solid var(--ai-border);
     margin-bottom: 6px;
+}
+
+.ai-conv-select-all {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+    font-weight: 400;
+}
+
+.ai-conv-select-all input,
+.ai-conv-pick {
+    accent-color: var(--ai-secondary);
+    cursor: pointer;
+    margin: 0;
+}
+
+.ai-conv-share {
+    padding: 3px 10px;
+    font-family: var(--ai-font);
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--ai-text);
+    border: 1px solid rgba(0, 206, 209, 0.35);
+    border-radius: 999px;
+    background: rgba(0, 206, 209, 0.10);
+    cursor: pointer;
+    transition: background 0.18s, border-color 0.18s;
+}
+
+.ai-conv-share:hover {
+    background: rgba(0, 206, 209, 0.22);
+    border-color: var(--ai-secondary);
+}
+
+.ai-conv-count {
+    margin-left: auto;
+    font-weight: 400;
+    font-size: 10px;
+}
+
+.ai-conv-pick {
+    flex-shrink: 0;
+    width: 14px;
+    height: 14px;
 }
 
 .ai-conv-empty {
