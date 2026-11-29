@@ -11,7 +11,7 @@ url = ws://fy403.cn:8000
 stun_server = stun.l.google.com:19302
 
 # TURN server (optional, required for NAT traversal)
-turn_server = turn:tx.fy403.cn:3478?transport=udp
+turn_server = turn:tx.fy403.cn:3478
 turn_username = fy403
 turn_password = qwertyuiop
 
@@ -37,13 +37,13 @@ video_device =
 
 # 可选：按平台覆盖（优先级高于 video_device）
 # video_device_linux   = /dev/video10
-# video_device_macos   = /tmp/webrtc_camera.fifo
+video_device_macos   = /tmp/webrtc_camera.y4m
 # video_device_windows = \\.\pipe\webrtc_camera
 
 # Video output format: RGB24 / BGR24 / YUYV / NV12 / Y4M
 #   Y4M = YUV4MPEG2 容器（自带分辨率头 + YUV420，数据量减半）
 #   macOS/Windows 默认输出目标以 .y4m 结尾，会自动使用 Y4M
-video_format = RGB24
+video_format = Y4M
 
 # 固定输出分辨率（0 = 跟随输入）
 # 弱网下对端会动态改变分辨率（如 1920x1080 <-> 640x360），
