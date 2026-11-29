@@ -24,6 +24,9 @@ window.addEventListener('load', () => {
     const dataPeerConnectionMap = {};
     const dataDataChannelMap = {};
     let dataCurrentDataChannel = null;
+    // AI Agent 桥接层状态订阅：声明提前，避免 load 回调中先调用 dataUpdateConnStatus 时触发 TDZ
+    const rcBridgeListeners = [];
+    let rcBridgeLastState = 'disconnected';
     let dataSignalingWs = null;
     let dataReconnectInterval = null; // PeerConnection 自动重连定时器
     let dataWsReconnectInterval = null; // WebSocket 重连定时器
@@ -494,6 +497,8 @@ window.addEventListener('load', () => {
     }
 
     function dataUpdateConnStatus(kind, text) {
+        // AI Agent 桥接层：集中广播连接状态，避免逐调用点插桩（唯一改动的既有函数体）
+        rcBridgeEmitState(kind, text);
         if (!dataElements.connStatus) return;
         const color = kind === 'connected' ? 'dot-green' : kind === 'connecting' ? 'dot-yellow' : 'dot-red';
         dataElements.connStatus.innerHTML =
@@ -1766,4 +1771,163 @@ window.addEventListener('load', () => {
         const pickRandom = () => characters.charAt(Math.floor(Math.random() * characters.length));
         return [...Array(length)].map(pickRandom).join('');
     }
+
+    // ==================== AI Agent 数据控制通道桥接层 ====================
+    // 纯加法：不改动 dataSendSbus / startControlLoop / 心跳 / 重连逻辑。
+    // 协议参考 display_tools/mcp/README.md 与 rc_protocol_v2.js：
+    //   - 控制帧 = RCProtocol.encode({ch1..ch16})，71 字节，1000~2000us，中位 1500
+    //   - JSON 命令 = dc.send(JSON.stringify({type: ...}))
+    // 注意：既有 startControlLoop() 以 20Hz 持续下发控制器值，AI 下发的控制帧会被
+    //       该循环覆盖，这是既有架构行为；控制命令适合短时动作或参数类命令。
+    function rcBridgeEmitState(kind, text) {
+        const connected = kind === 'connected' && !!dataCurrentDataChannel &&
+            dataCurrentDataChannel.readyState === 'open';
+        const state = connected ? 'connected' : (kind === 'connecting' ? 'connecting' : 'disconnected');
+        if (state === rcBridgeLastState) return;
+        rcBridgeLastState = state;
+        const payload = { state, connected, text: String(text || ''), at: Date.now() };
+        rcBridgeListeners.slice().forEach(fn => {
+            try {
+                fn(payload);
+            } catch (e) {
+                console.warn('[AIAgent] RCDataChannel listener error:', e && e.message);
+            }
+        });
+    }
+
+    function rcBridgeGuard() {
+        const dc = dataCurrentDataChannel;
+        if (!dc || dc.readyState !== 'open') {
+            return { ok: false, reason: 'DATA LINK 未连接（数据通道未打开）' };
+        }
+        return { ok: true, dc };
+    }
+
+    // 接受 {ch1..ch16} 或长度 16 的数组；缺省/非法值一律回中 1500，并钳制 1000~2000
+    function rcBridgeNormalizeChannels(input) {
+        const out = {};
+        const arr = Array.isArray(input) ? input : null;
+        const obj = (input && typeof input === 'object' && !Array.isArray(input)) ? input : null;
+        for (let i = 1; i <= 16; i++) {
+            const raw = arr ? arr[i - 1] : (obj ? obj['ch' + i] : undefined);
+            const n = Number(raw);
+            out['ch' + i] = Number.isFinite(n) ? Math.min(2000, Math.max(1000, n)) : 1500;
+        }
+        return out;
+    }
+
+    function rcBridgeSendFrame(channels) {
+        const guard = rcBridgeGuard();
+        if (!guard.ok) return guard;
+        try {
+            const frame = RCProtocol.encode(channels);
+            guard.dc.send(frame);
+            return { ok: true, bytes: frame.length, channels: channels };
+        } catch (e) {
+            return { ok: false, reason: '控制帧发送失败：' + (e && e.message ? e.message : e) };
+        }
+    }
+
+    // holdMs > 0 时按 100ms 间隔重复下发（对齐 MCP device_send_control 的持续写入语义）
+    function rcBridgeSendControl(channels, holdMs) {
+        const normalized = rcBridgeNormalizeChannels(channels);
+        const first = rcBridgeSendFrame(normalized);
+        if (!first.ok) return first;
+        const duration = Math.min(10000, Math.max(0, Number(holdMs) || 0));
+        if (duration < 100) {
+            return { ok: true, sent: 1, bytes: first.bytes, channels: normalized, holdMs: 0 };
+        }
+        return new Promise(resolve => {
+            let sent = 1;
+            const interval = setInterval(() => {
+                const r = rcBridgeSendFrame(normalized);
+                if (!r.ok) {
+                    clearInterval(interval);
+                    resolve({ ok: false, reason: r.reason, sent });
+                    return;
+                }
+                sent++;
+            }, 100);
+            setTimeout(() => {
+                clearInterval(interval);
+                resolve({ ok: true, sent, bytes: first.bytes, channels: normalized, holdMs: duration });
+            }, duration);
+        });
+    }
+
+    function rcBridgeSendCommand(command) {
+        const guard = rcBridgeGuard();
+        if (!guard.ok) return guard;
+        if (!command || typeof command !== 'object' || Array.isArray(command)) {
+            return { ok: false, reason: 'command 必须是对象' };
+        }
+        if (typeof command.type !== 'string' || !command.type.trim()) {
+            return { ok: false, reason: 'command 必须包含非空 type 字段（参考 MCP README）' };
+        }
+        // 限制体积，避免误发超大 JSON 堵塞数据通道
+        const text = JSON.stringify(command);
+        if (text.length > 4096) {
+            return { ok: false, reason: 'command JSON 超过 4096 字节，已拒绝' };
+        }
+        try {
+            guard.dc.send(text);
+            return { ok: true, bytes: text.length, type: command.type };
+        } catch (e) {
+            return { ok: false, reason: 'JSON 命令发送失败：' + (e && e.message ? e.message : e) };
+        }
+    }
+
+    window.RCDataChannel = {
+        isConnected() {
+            return rcBridgeGuard().ok;
+        },
+        getState() {
+            return { state: rcBridgeLastState, connected: rcBridgeGuard().ok };
+        },
+        sendControl(channels, holdMs) {
+            return rcBridgeSendControl(channels, holdMs);
+        },
+        sendHeartbeat() {
+            const guard = rcBridgeGuard();
+            if (!guard.ok) return guard;
+            try {
+                const frame = RCProtocol.encodeHeartbeat();
+                guard.dc.send(frame);
+                return { ok: true, bytes: frame.length };
+            } catch (e) {
+                return { ok: false, reason: '心跳帧发送失败：' + (e && e.message ? e.message : e) };
+            }
+        },
+        sendCommand(command) {
+            return rcBridgeSendCommand(command);
+        },
+        sendVideoConfig(fps, bitrate, resolution) {
+            // 格式对齐 display_tools/mcp/src/protocol.ts 的 encodeVideoConfigMessage
+            return rcBridgeSendCommand({
+                type: 'video_config',
+                resolution: String(resolution || '-1'),
+                fps: Math.min(120, Math.max(1, Number(fps) || 30)),
+                bitrate: Math.min(50000000, Math.max(100000, Number(bitrate) || 8000000)),
+                format: '-1'
+            });
+        },
+        // 全通道回中 1500，等价 MCP device_stop
+        stop() {
+            return rcBridgeSendControl(null, 0);
+        },
+        onStateChange(handler) {
+            if (typeof handler !== 'function') return () => {};
+            rcBridgeListeners.push(handler);
+            try {
+                handler({ state: rcBridgeLastState, connected: rcBridgeGuard().ok, text: '', at: Date.now() });
+            } catch (e) {
+                console.warn('[AIAgent] RCDataChannel initial state callback error:', e && e.message);
+            }
+            return () => {
+                const idx = rcBridgeListeners.indexOf(handler);
+                if (idx >= 0) rcBridgeListeners.splice(idx, 1);
+            };
+        }
+    };
+    // ==================== 桥接层 END ====================
 });

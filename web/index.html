@@ -6,6 +6,7 @@
     <meta content="width=device-width, initial-scale=1" name="viewport">
     <title>REMOTE RC SYSTEM</title>
     <link href="style.css" rel="stylesheet">
+    <link href="ai_agent.css" rel="stylesheet">
     <style>
         /* 隐藏 CMD LINK 后，连接卡片由 3 列收为 2 列；小屏保持单列 */
         .connection-info-card.hide-cmd-link {
@@ -32,9 +33,17 @@
     <script src="channel_key_binder.js"></script>
     <script src="data_rtc.js"></script>
     <script src="cmd_rtc.js"></script>
+    <!-- AI Agent：Classic 全局模块（媒体 / 会话 / 工具 / 界面） -->
+    <script src="ai_media.js"></script>
+    <script src="ai_session.js"></script>
+    <script src="ai_tools.js"></script>
+    <script src="ai_ui.js"></script>
     <!-- xterm.js for terminal rendering (UMD, creates global Terminal) -->
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.css" />
     <script src="https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.js"></script>
+    <!-- AI Agent 运行时：以 classic script 加载（内部再动态 import SDK），
+         这样 file:// 直接打开页面时也不会因 module CORS 导致运行时缺失 -->
+    <script src="ai_agent.mjs"></script>
 </head>
 
 <body>
@@ -1002,6 +1011,11 @@
 
             // 底部状态栏
             setVisible('#statusBar', vis.statusBar);
+
+            // 右侧 AI Agent 悬浮入口（由 agent.enabled 与 uiVisibility.aiAgent 双开关控制）
+            if (window.AIUI && typeof window.AIUI.applyVisibility === 'function') {
+                window.AIUI.applyVisibility();
+            }
         }
 
         // 页面加载完成后执行检查
@@ -1583,6 +1597,8 @@
         });
     </script>
 
+    <!-- AI Agent 悬浮组件挂载点（DOM 由 ai_ui.js 注入） -->
+    <div id="aiAgentRoot"></div>
 
 </body>
 

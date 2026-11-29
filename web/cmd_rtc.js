@@ -127,6 +127,9 @@ window.addEventListener('load', () => {
     const cmdDataChannelMap = {};
     let cmdCurrentDataChannel = null;
     let cmdCurrentPeerConnection = null;
+    // AI Agent 桥接层状态订阅：声明提前，避免 load 回调中先调用 cmdUpdateStatus 时触发 TDZ
+    const cmdBridgeListeners = [];
+    let cmdBridgeLastState = 'disconnected';
     let cmdSignalingWs = null;
     let cmdReconnectInterval = null;
     let cmdWsReconnectInterval = null;
@@ -178,6 +181,8 @@ window.addEventListener('load', () => {
     // Status
     // =========================================================================
     function cmdUpdateStatus(text) {
+        // AI Agent 桥接层：集中广播 CMD LINK 状态（唯一改动的既有函数体）
+        cmdBridgeEmitState(text);
         if (terminalStatus) terminalStatus.textContent = text;
         if (cmdStatusEl) cmdStatusEl.textContent = text;
         if (shellStatusDot) {
@@ -840,4 +845,86 @@ window.addEventListener('load', () => {
             cmdUpdateStatus('DISCONNECTED');
             cmdStartWsReconnect(cmdUrl);
         });
+
+    // =========================================================================
+    // AI Agent CMD LINK 桥接层（纯加法，不改动既有 Shell / 重连逻辑）
+    // =========================================================================
+    function cmdBridgeEmitState(text) {
+        const label = String(text || '').toUpperCase();
+        const connected = (label === 'CONNECTED' || label === 'RUNNING') &&
+            !!cmdCurrentDataChannel && cmdCurrentDataChannel.readyState === 'open';
+        const state = connected ? 'connected'
+            : (label === 'CONNECTING' ? 'connecting' : 'disconnected');
+        if (state === cmdBridgeLastState) return;
+        cmdBridgeLastState = state;
+        const payload = { state, connected, text: String(text || ''), at: Date.now() };
+        cmdBridgeListeners.slice().forEach(fn => {
+            try {
+                fn(payload);
+            } catch (e) {
+                console.warn('[AIAgent] CMDChannel listener error:', e && e.message);
+            }
+        });
+    }
+
+    function cmdBridgeGuard() {
+        const dc = cmdCurrentDataChannel;
+        if (!dc || dc.readyState !== 'open') {
+            return { ok: false, reason: 'CMD LINK 未连接（命令通道未打开）' };
+        }
+        return { ok: true, dc: dc };
+    }
+
+    window.CMDChannel = {
+        isConnected() {
+            return cmdBridgeGuard().ok;
+        },
+        getState() {
+            return { state: cmdBridgeLastState, connected: cmdBridgeGuard().ok };
+        },
+        // 写入一条 Shell 命令：复用既有终端回显 + TextEncoder(command + '\n') 发送
+        sendCommand(command) {
+            const guard = cmdBridgeGuard();
+            if (!guard.ok) return guard;
+            try {
+                cmdSendCommand(command);
+                return { ok: true, bytes: new TextEncoder().encode(command + '\n').length };
+            } catch (e) {
+                return { ok: false, reason: 'Shell 命令发送失败：' + (e && e.message ? e.message : e) };
+            }
+        },
+        // 先 Ctrl+C 中断上一条命令，再延时执行（复用 cmdRunCommand）
+        runCommand(command) {
+            const guard = cmdBridgeGuard();
+            if (!guard.ok) return guard;
+            try {
+                cmdRunCommand(command);
+                return { ok: true, scheduled: true, bytes: new TextEncoder().encode(command + '\n').length };
+            } catch (e) {
+                return { ok: false, reason: 'Shell 命令调度失败：' + (e && e.message ? e.message : e) };
+            }
+        },
+        interrupt() {
+            const guard = cmdBridgeGuard();
+            if (!guard.ok) return guard;
+            try {
+                cmdInterrupt();
+                return { ok: true, signal: 'SIGINT' };
+            } catch (e) {
+                return { ok: false, reason: '中断命令失败：' + (e && e.message ? e.message : e) };
+            }
+        },
+        onStateChange(handler) {
+            if (typeof handler !== 'function') return () => {};
+            cmdBridgeListeners.push(handler);
+            try {
+                handler({ state: cmdBridgeLastState, connected: cmdBridgeGuard().ok, text: '', at: Date.now() });
+            } catch (e) { /* noop */ }
+            return () => {
+                const idx = cmdBridgeListeners.indexOf(handler);
+                if (idx >= 0) cmdBridgeListeners.splice(idx, 1);
+            };
+        }
+    };
+
 });
