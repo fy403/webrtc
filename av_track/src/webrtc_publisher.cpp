@@ -745,14 +745,18 @@ rtc::Configuration WebRTCPublisher::createIceConfig() {
               << std::endl;
   }
 
-  // 添加 TURN 服务器配置支持（暂时禁用：TURN 403 导致 DTLS 握手超时）
+  // 添加 TURN 服务器配置（凭证不正确会返回 401/403，导致拿不到 relay 候选、
+  // DTLS 握手超时；用户名/密码必须与前端 config.js 中的 TURN 配置一致）
   if (!turnServer.empty()) {
     std::cout << "TURN server is " << turnServer << ":" << turnPort
-              << " (DISABLED - causing DTLS handshake failure)" << std::endl;
-    // TODO: 排查 TURN 凭证/权限后再启用
-    // config.iceServers.push_back(
-    //     rtc::IceServer(turnServer, turnPort, turnUser, turnPass,
-    //                    rtc::IceServer::RelayType::TurnUdp));
+              << " (enabled, TurnUdp, user=" << turnUser << ")" << std::endl;
+    if (!turnUser.empty() && !turnPass.empty()) {
+      config.iceServers.push_back(
+          rtc::IceServer(turnServer, turnPort, turnUser, turnPass,
+                         rtc::IceServer::RelayType::TurnUdp));
+    } else {
+      std::cerr << "TURN credentials are empty, skipping" << std::endl;
+    }
   }
 
   if (udpMux) {
