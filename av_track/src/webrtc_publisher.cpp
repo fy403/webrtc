@@ -9,6 +9,7 @@
 #include <thread>
 #include <atomic>
 #include <mutex>
+#include <sstream>
 #include <vector>
 #include <memory>
 
@@ -21,6 +22,44 @@
 
 template <class T> weak_ptr<T> make_weak_ptr(shared_ptr<T> ptr) {
   return weak_ptr<T>(ptr);
+}
+
+// libjuice 每个 ICE description 最多保存 20 个远端候选（非 ESP 默认）。
+// Chrome 打开 TURN 后会 trickle 大量候选（TCP / mDNS / RTCP component 等），
+// 一旦塞满，后续的 peer-reflexive 候选无法加入，ICE 检查全部失败：
+//   "Description already has the maximum number of candidates"
+//   "Failed to add remote peer reflexive candidate from STUN message"
+// 这里只保留低延迟场景真正有用的候选：RTP component 的 UDP、非 mDNS。
+// 单个 peer 最多加入多少个远端候选。libjuice 上限是 20，留 8 个空位给
+// STUN 触发的 peer-reflexive 候选，避免再次撞顶。
+static constexpr int kMaxRemoteCandidatesPerPeer = 12;
+
+static bool parseUsableRemoteCandidate(const std::string &sdp,
+                                       std::string *keyOut) {
+  // candidate:<foundation> <component> <transport> <priority> <addr> <port> typ <type> ...
+  std::istringstream iss(sdp);
+  std::string prefix, transport, addr, typKeyword, type;
+  int component = 0, port = 0;
+  unsigned long priority = 0;
+  if (!(iss >> prefix >> component >> transport >> priority >> addr >> port))
+    return false;
+  if (prefix.rfind("candidate:", 0) != 0)
+    return false;
+  if (!(iss >> typKeyword) || typKeyword != "typ")
+    return false;
+  if (!(iss >> type))
+    return false;
+  if (component != 1)
+    return false;  // rtcp-mux：不需要 RTCP component
+  if (transport != "udp")
+    return false;  // TCP 候选对低延迟链路无用，且数量很多
+  if (addr.size() >= 5 && addr.compare(addr.size() - 5, 5, ".local") == 0)
+    return false;  // mDNS 候选，板子无法解析
+  if (type != "host" && type != "srflx" && type != "prflx" && type != "relay")
+    return false;
+  if (keyOut)
+    *keyOut = addr + ":" + std::to_string(port);
+  return true;
 }
 
 // ====== 分辨率字符串校验/归一化（来自不可信 DataChannel，必须白名单化）======
@@ -888,6 +927,10 @@ void WebRTCPublisher::setupWebSocketCallbacks(std::shared_ptr<rtc::WebSocket> ws
     }
     // 先释放锁再创建新 PC，避免 createPeerConnection 内部加锁产生死锁
     if (need_create) {
+      {
+        std::lock_guard<std::mutex> lk(remoteCandidateMutex_);
+        remoteCandidateKeys_.erase(id);
+      }
       std::cout << "Answering to " + id << std::endl;
       pc = createPeerConnection(config, wws, id);
     }
@@ -898,7 +941,27 @@ void WebRTCPublisher::setupWebSocketCallbacks(std::shared_ptr<rtc::WebSocket> ws
     } else if (type == "candidate") {
       auto sdp = message["candidate"].get<std::string>();
       auto mid = message["mid"].get<std::string>();
+      std::string key;
+      if (!parseUsableRemoteCandidate(sdp, &key)) {
+        std::cout << "Ignored ICE candidate (TCP/mDNS/RTCP/unknown): " << sdp
+                  << std::endl;
+        return;
+      }
+      std::lock_guard<std::mutex> lk(remoteCandidateMutex_);
+      auto &keys = remoteCandidateKeys_[id];
+      if (keys.size() >= kMaxRemoteCandidatesPerPeer) {
+        std::cout << "Ignored ICE candidate: per-peer limit "
+                  << kMaxRemoteCandidatesPerPeer << " reached (" << sdp << ")"
+                  << std::endl;
+        return;
+      }
+      if (!keys.insert(key).second) {
+        std::cout << "Ignored duplicate ICE candidate: " << sdp << std::endl;
+        return;
+      }
       pc->addRemoteCandidate(rtc::Candidate(sdp, mid));
+      std::cout << "Added remote ICE candidate (" << keys.size() << "/"
+                << kMaxRemoteCandidatesPerPeer << "): " << sdp << std::endl;
     }
   });
 }
@@ -918,6 +981,10 @@ void WebRTCPublisher::stop() {
       }
     }
     peerConnectionMap_.clear();
+  }
+  {
+    std::lock_guard<std::mutex> lk(remoteCandidateMutex_);
+    remoteCandidateKeys_.clear();
   }
   {
     std::lock_guard<std::mutex> lk(dcMapMutex_);

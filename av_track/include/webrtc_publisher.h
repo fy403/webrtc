@@ -5,6 +5,7 @@
 #include <random>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <mutex>
 #include <thread>
 #include <atomic>
@@ -59,6 +60,12 @@ private:
   // （信令线程的 onMessage 与 libdatachannel 工作线程的回调会同时访问）
   mutable std::mutex pcMapMutex_;
   mutable std::mutex dcMapMutex_;
+
+  // 每个 peer 已加入的远端 ICE 候选 key(addr:port)，去重并硬性限量。
+  // libjuice 每个 description 最多 20 个候选，塞满后 peer-reflexive 候选无法加入，
+  // 会导致 ICE failed。这里的计数必须在重建 PC 时清零。
+  std::unordered_map<std::string, std::unordered_set<std::string>> remoteCandidateKeys_;
+  std::mutex remoteCandidateMutex_;
 
   // 重连状态管理
   std::unordered_map<std::string, std::shared_ptr<std::thread>> reconnectThreads_;
