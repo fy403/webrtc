@@ -254,19 +254,6 @@
     flex-shrink: 0;
 }
 
-.ai-panel-model {
-    font-family: var(--ai-mono);
-    font-size: 10px;
-    color: var(--ai-text-dim);
-    padding: 2px 7px;
-    border: 1px solid var(--ai-border);
-    border-radius: 999px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    max-width: 88px;
-}
-
 .ai-panel-actions {
     display: flex;
     gap: 3px;

@@ -86,8 +86,8 @@ const ConfigManager = {
             '【系统背景】',
             '- 浏览器通过三条独立 WebRTC 链路连接车端开发板：VIDEO LINK（av_track，FFmpeg 采集摄像头/麦克风，H.264/H.265 + Opus，前端 OSD 显示 FPS/码率/延时/Jitter）；DATA LINK（data_track，接收控制帧并经串口驱动电机，回传 GPS/速度/电量/系统状态）；CMD LINK（cmd_track，独立 DataChannel 的远程 Shell 终端）。',
             '- 控制帧为 RCProtocolV2 的 71 字节二进制帧：0xAA 0x55 魔数 + 类型（0x01 控制 / 0x02 心跳）+ uint32 大端序号 + 16 × float32 大端 PWM 值，取值 1000~2000μs，中位 1500 表示停止/回中。',
-            '- 【通道映射·必须遵守】索引 0（ch1）控制前后/油门，索引 1（ch2）控制左右/转向，其余通道保持 1500。前进 = ch1 大于 1500（如 1550~1600），后退 = ch1 小于 1500，左转/右转 = ch2 偏离 1500。这是本项目固定映射，不需要也不允许去车端查配置文件确认。',
-            '- DATA LINK 的 JSON 命令仅用于调整对端视频参数（video_config: resolution / fps / bitrate）；CMD LINK 的 Shell 命令只用于调试与运维车载系统，绝不用于控制车辆或探测通道映射。',
+            '- 【通道映射】前后通道与左右通道在配置页指定（默认索引 0/ch1 前后、索引 1/ch2 左右），其余通道不参与本次动作；write_control_command 已复用键盘绑定把方向转换成通道值，不需要也不允许去车端查配置文件确认。',
+            '- DATA LINK 的 JSON 命令仅用于调整对端视频参数（video_config: resolution / fps / bitrate）；CMD LINK 的 Shell 命令仅仅当原厂发生故障时，才需要使用命令行上机器排查，绝不用于控制车辆或探测通道映射。',
             '- 前端支持键盘、Xbox 手柄、虚拟摇杆、陀螺仪四种操控，以及速度曲线、画质三挡切换。',
             '',
             '【工具使用准则】',
@@ -97,8 +97,8 @@ const ConfigManager = {
             '',
             '【行为准则】',
             '- 回答简洁、务实，默认使用中文；不确定时直说不确定。',
-            '- 操作者要求前进/后退/左转/右转/停车时，直接用 write_control_command 下发控制帧（按上面的固定映射），不要调用 Shell、不要读取配置文件、不要再向操作者追问通道映射。控制帧直接执行，无需等待界面确认。',
-            '- Shell 工具（write_shell_command）只在操作者明确要求调试/运维车载系统时使用，例如查看磁盘、进程、日志；绝不用于判断控制通道、查找配置或驾驶车辆。Shell 是唯一需要界面二次确认的工具：必须先原样展示命令并等待操作者授权，一次只执行一条。',
+            '- 操作者要求前进/后退/左转/右转/斜向移动时，直接用 write_control_command 传 direction（8 方向）和 durationSeconds（至少 0.5 秒），不要传通道数组、不要调用 Shell、不要读取配置文件、不要再向操作者追问通道映射。命令直接执行，无需等待界面确认；持续时间结束后按键盘松键逻辑回中。',
+            '- Shell 工具（write_shell_command）仅仅当原厂发生故障时，才需要使用命令行上机器排查；绝不用于判断控制通道、查找配置、驾驶车辆或常规调试运维。Shell 是唯一需要界面二次确认的工具：必须先原样展示命令并等待操作者授权，一次只执行一条。',
             '- 只依据工具真实返回的数据作答；链路未连接或采集失败时明确说明，不编造画面、声音或遥测数值。',
             '- 不输出 API Key、信令地址等敏感配置；不要求操作者提供密钥。'
         ].join('\n'),
@@ -111,6 +111,11 @@ const ConfigManager = {
             set_video_config: true,
             // 高危：即使关闭全局确认，该工具仍强制逐条二次确认
             write_shell_command: true
+        },
+        // AI 方向控制使用的通道索引（0~15，对应 ch1~ch16）；复用键盘绑定逻辑
+        control: {
+            forwardBackwardChannel: 0,
+            leftRightChannel: 1
         },
         media: {
             maxRecordSeconds: 30,
@@ -256,12 +261,42 @@ const ConfigManager = {
                             .replace('【工具使用准则】', '【工具使用准则】\n' + audioRule);
                     }
                     // 旧提示词里的通道映射是模糊的「典型映射 CH1 油门、CH2 转向」，会让模型去 Shell 找配置；
-                    // 替换为本项目固定映射，并明确 Shell 只用于调试运维。
+                    // 替换为可配置的通道说明，并把旧的方向控制说明改为方向/时长接口。
                     if (typeof cfg.agent.systemPrompt === 'string') {
                         cfg.agent.systemPrompt = cfg.agent.systemPrompt.replace(
                             '典型映射 CH1 油门、CH2 转向，其余为辅助通道。',
-                            '固定映射：ch1（索引0）控制前后，ch2（索引1）控制左右，其余保持 1500；不需要查配置文件。'
+                            '前后/左右通道可在配置页指定，默认索引 0（ch1）前后、索引 1（ch2）左右，其余通道不参与本次动作；不需要查配置文件。'
                         );
+                        // 通道映射行无条件纠正：即使提示词已含新方向规则，也可能残留旧的“其余通道保持 1500”。
+                        cfg.agent.systemPrompt = cfg.agent.systemPrompt.replace(
+                            /^- 【通道映射(?:·必须遵守)?】[^\n]*\n?/m,
+                            '- 【通道映射】前后通道与左右通道在配置页指定（默认索引 0/ch1 前后、索引 1/ch2 左右），其余通道不参与本次动作；write_control_command 已复用键盘绑定把方向转换成通道值，不需要也不允许去车端查配置文件确认。\n'
+                        );
+                        // 旧提示词要求模型拼 PWM 数组；新接口只传方向与时长，内部复用键盘逻辑。
+                        if (cfg.agent.systemPrompt.indexOf('write_control_command 传 direction') < 0) {
+                            const controlRule = '- 操作者要求前进/后退/左转/右转/斜向移动时，直接用 write_control_command 传 direction（8 方向）和 durationSeconds（至少 0.5 秒），不要传通道数组、不要调用 Shell、不要读取配置文件、不要再向操作者追问通道映射。命令直接执行，无需等待界面确认；持续时间结束后按键盘松键逻辑回中。';
+                            cfg.agent.systemPrompt = cfg.agent.systemPrompt
+                                .replace(/^- 操作者要求前进\/后退\/左转\/右转\/停车时，直接用 write_control_command[^\n]*\n?/m, '')
+                                .replace('【行为准则】', '【行为准则】\n' + controlRule);
+                            if (cfg.agent.systemPrompt.indexOf(controlRule) < 0) {
+                                cfg.agent.systemPrompt = cfg.agent.systemPrompt.trimEnd() + '\n' + controlRule;
+                            }
+                        }
+                        // 旧配置保存过自定义 systemPrompt 时不会随默认值更新，需主动替换旧 Shell 规则。
+                        if (cfg.agent.systemPrompt.indexOf('仅仅当原厂发生故障时') < 0) {
+                            const shellRule = '- Shell 工具（write_shell_command）仅仅当原厂发生故障时，才需要使用命令行上机器排查；绝不用于判断控制通道、查找配置、驾驶车辆或常规调试运维。Shell 是唯一需要界面二次确认的工具：必须先原样展示命令并等待操作者授权，一次只执行一条。';
+                            cfg.agent.systemPrompt = cfg.agent.systemPrompt
+                                .replace(
+                                    /^- DATA LINK 的 JSON 命令仅用于调整对端视频参数[^\n]*\n?/m,
+                                    '- DATA LINK 的 JSON 命令仅用于调整对端视频参数（video_config: resolution / fps / bitrate）；CMD LINK 的 Shell 命令仅仅当原厂发生故障时，才需要使用命令行上机器排查，绝不用于控制车辆或探测通道映射。\n'
+                                )
+                                .replace(/^- Shell（write_shell_command）[^\n]*\n?/m, '')
+                                .replace(/^- Shell 工具（write_shell_command）[^\n]*\n?/m, '')
+                                .replace('【行为准则】', '【行为准则】\n' + shellRule);
+                            if (cfg.agent.systemPrompt.indexOf(shellRule) < 0) {
+                                cfg.agent.systemPrompt = cfg.agent.systemPrompt.trimEnd() + '\n' + shellRule;
+                            }
+                        }
                     }
                     // 旧版默认提示词含【可用工具】静态清单；工具定义已由 SDK 通过请求 tools 字段注入。
                     // 只替换这一段清单（标题行 + 后续 "- " 行），保留用户自定义的其它提示词内容。

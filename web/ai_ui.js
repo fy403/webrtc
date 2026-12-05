@@ -23,7 +23,6 @@
     let stopBtn = null;
     let tip = null;
     let statusBar = null;
-    let modelLabel = null;
     let confirmBox = null;
     let confirmTitle = null;
     let confirmMessage = null;
@@ -91,7 +90,6 @@
         '    <div class="ai-panel-heading">',
         '      <span class="ai-status-dot"></span>',
         '      <span class="ai-panel-title">AI AGENT</span>',
-        '      <span class="ai-panel-model" id="aiPanelModel">--</span>',
         '    </div>',
         '    <div class="ai-panel-actions">',
         '      <button class="ai-icon-btn ai-history-btn" type="button" data-action="history" title="历史会话列表" aria-label="历史会话列表">',
@@ -158,7 +156,6 @@
         stopBtn = document.getElementById('aiStopBtn');
         tip = document.getElementById('aiDockTip');
         statusBar = document.getElementById('aiPanelStatus');
-        modelLabel = document.getElementById('aiPanelModel');
         confirmBox = document.getElementById('aiConfirm');
         confirmTitle = document.getElementById('aiConfirmTitle');
         confirmMessage = document.getElementById('aiConfirmMessage');
@@ -180,13 +177,6 @@
         dock.title = '[' + (STATE_LABEL[state] || state) + '] ' + reason;
         tip.textContent = '[' + (STATE_LABEL[state] || state) + '] ' + truncate(reason, 90);
         statusBar.textContent = (STATE_LABEL[state] || state) + (reason ? ' · ' + truncate(reason, 120) : '');
-        renderModelLabel();
-    }
-
-    function renderModelLabel() {
-        if (!modelLabel) return;
-        const c = cfg();
-        modelLabel.textContent = c.model || '--';
     }
 
     function applyVisibility() {
@@ -480,7 +470,6 @@
         panel.hidden = false;
         if (root) root.classList.add('ai-agent-open');
         renderHistory();
-        renderModelLabel();
         // 首次打开时懒加载 SDK 并探活；已连接且 60s 内成功过则跳过重复请求
         if (global.AIAgent && typeof global.AIAgent.init === 'function') {
             global.AIAgent.init().catch(e => {
@@ -1175,8 +1164,7 @@
         global.addEventListener('storage', (e) => {
             if (e && (e.key === 'webrtc_config_updated' || e.key === 'webrtc_theme_updated' || e.key === 'webrtc_configs')) {
                 applyVisibility();
-                renderModelLabel();
-            }
+                    }
         });
     }
 

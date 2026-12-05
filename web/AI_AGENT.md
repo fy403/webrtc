@@ -20,7 +20,7 @@
 | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
 | `ai_agent.css`                                 | 右侧 Dock、玻璃拟态透明对话框、消息/工具卡片/附件样式                                                                      |
 | `ai_media.js`                                  | `window.AIMedia`：媒体源、16bit PCM WAV 音频采集、截图、底层视频片段扩展、ObjectURL 生命周期                              |
-| `ai_tools.js`                                  | `window.AITools`：工具注册表 + 5 个内置函数工具 + 媒体结果处理 + STT 接口                                                |
+| `ai_tools.js`                                  | `window.AITools`：工具注册表 + 6 个内置函数工具 + 媒体结果处理 + STT 接口                                                |
 | `ai_session.js`                                | `window.AIAgentSession` / `window.AIChatHistory` / `window.AIUsageStore` / `window.AIConversationStore`：SDK `Session`、UI 聊天记录、用量与多会话存储 |
 | `ai_agent.mjs`                                 | `window.AIAgent`：原生 Responses 客户端、标准 function call loop、流式输出、会话与用量、探活状态机                      |
 | `ai_ui.js`                                     | `window.AIUI`：图标、对话框、流式渲染、工具卡片、二次确认                                                                |
@@ -37,7 +37,7 @@
 
 - **连接与凭证**：启用开关、Base URL、模型、API Key（密码框）、同源代理地址、连接测试。
 - **行为与生成**：系统提示词（默认基于本项目 README 的三条链路与 RCProtocolV2 编写，可自定义/恢复默认；**不含工具清单**，工具定义由 SDK 注入）、temperature、maxTurns、maxTokens、上下文窗口上限、流式开关、探活路径。
-- **工具与媒体**：6 个工具独立开关（WAV 音频 / 服务端转写 / 视频截图 / 控制帧 / 对端视频参数 / Shell 命令）、最大录制秒数、截图最长边、JPEG 质量。控制帧与对端视频参数直接执行；**只有 Shell 命令强制二次确认**。音频固定 16bit PCM WAV、截图固定作为视觉输入回传模型，均不提供开关。
+- **工具与媒体**：6 个工具独立开关（WAV 音频 / 服务端转写 / 视频截图 / 方向控制命令 / 对端视频参数 / Shell 命令）、最大录制秒数、截图最长边、JPEG 质量、前后/左右通道索引（默认 `0`/`1`）。控制命令复用现有键盘控制逻辑，按方向与时长执行；控制命令与对端视频参数直接执行；**只有 Shell 命令强制二次确认**，且仅仅当原厂发生故障时才需要上机器排查。音频固定 16bit PCM WAV、截图固定作为视觉输入回传模型，均不提供开关。
 - **安全与运行时**：允许内网地址、Agent 库 CDN 基址；UI 显示控制区的「AI Agent 图标」开关。
 
 配置存于 `ConfigManager` 的 `localStorage.webrtc_configs`。对话历史存于独立 key：
@@ -77,17 +77,17 @@
 | `get_audio_clip`        | `durationSeconds`                                                                                       | 只录音：采集 16bit PCM WAV，返回 `audioId`、采样率、时长、帧数、字节数，文件在界面预览下载；`audioId` 供 `transcribe_audio` 引用                                                     |
 | `transcribe_audio`      | `audioId`                                                                                               | 只转写、不录音：按 `audioId` 取已录 WAV 调 `POST {Base URL}/v1/tools/asr`，文字回传模型；无语种参数，服务自动识别                                                                    |
 | `get_video_screenshot`  | `maxEdge`（可选）                                                                                       | 抓取一帧 JPEG，界面显示缩略图；开启配置后由运行时在**本轮**自动追加一次带 `input_image` 的视觉追问，模型在同一次对话里直接描述画面（兼容服务不支持多模态时降级纯文本） |
-| `write_control_command` | `action`, `channels`, `channelArray`, `holdMs` | 向 DATA LINK 写 RCProtocolV2 控制帧：`control`（71 字节 PWM）/ `stop`（全通道回中）/ `heartbeat`（心跳）。职责仅限控制帧                                                     |
+| `write_control_command` | `direction`, `durationSeconds`                  | 按 8 个方向之一 + 持续时间（≥0.5s）驾驶；按配置通道读取真实键位，合成 `keydown`/`keyup` 复用 `ChannelKeyBinder` 曲线与 DATA LINK 20Hz 控制循环，松键后按键盘逻辑回中；不暴露 PWM 参数 |
 | `set_video_config`      | `fps`, `bitrate`, `resolution`                  | 通过 DATA LINK 下发 `video_config`，调整**对端（车端）推送视频**的分辨率、码率与帧率；不驱动车辆，但会改变你看到的画面清晰度与流畅度。参数只有视频三项                   |
-| `write_shell_command`   | `command`, `interruptFirst`                                                                           | 向 CMD LINK 写入一条 Shell 命令（复用 `cmdSendCommand` 的 `TextEncoder(command + '\n')`）；可用 `interruptFirst` 先发 Ctrl+C。返回字节数，命令输出在 xterm 终端显示，不回传模型 |
+| `write_shell_command`   | `command`, `interruptFirst`                                                                           | 仅仅当原厂发生故障时，才需要使用命令行上机器排查；向 CMD LINK 写入一条 Shell 命令（复用 `cmdSendCommand` 的 `TextEncoder(command + '\n')`），可用 `interruptFirst` 先发 Ctrl+C。返回字节数，命令输出在 xterm 终端显示，不回传模型 |
 
 控制帧格式与 `display_tools/mcp/README.md` 对齐：`0xAA 0x55` + type(0x01/0x02) + uint32 BE 序号 + 16 × float32 BE PWM（1000~2000，中位 1500）。
 
-**固定通道映射（写进默认提示词与工具描述）**：`ch1`（索引 0）= 前后/油门，`ch2`（索引 1）= 左右/转向，其余通道保持 1500。前进设 `ch1 > 1500`，后退设 `ch1 < 1500`，转向设 `ch2` 偏离 1500。这是项目约定，**不需要也不允许去车端 Shell 查配置确认**。默认提示词与工具描述都明确：操作者要求移动时直接用 `write_control_command`，`write_shell_command` 仅用于调试运维车载系统。
+**可配置通道映射（写进默认提示词与工具描述）**：前后通道默认索引 `0`（ch1），左右通道默认索引 `1`（ch2），可在配置页修改，其余通道不参与本次动作；工具读取这两个通道的现有键位与曲线，把 8 方向转换成对应按键，**不需要也不允许去车端 Shell 查配置确认**。默认提示词与工具描述都明确：操作者要求移动时直接用 `write_control_command` 传方向与时长，`write_shell_command` 仅仅当原厂发生故障时，才需要使用命令行上机器排查。
 
 > **音频格式**：`get_audio_clip` 统一为 16bit PCM WAV（AudioWorklet 优先、ScriptProcessor 降级，单声道），既是界面可播放的附件，也符合 DeepSeek `/v1/tools/asr` 的输入要求。视频片段工具已移除（截图工具冗余替代），底层 `AIMedia.captureVideoClip` 与 `registerEncoder` 仍保留供自定义扩展。
 >
-> **控制循环竞争**：`data_rtc.js` 的 `startControlLoop()` 以 20Hz 持续下发操纵器数值，AI 下发的 PWM 会被随后覆盖。控制命令更适合短时动作或参数类命令；该限制也已写入工具结果返回给模型。
+> **控制链路复用**：`data_rtc.js` 的 `startControlLoop()` 以 20Hz 持续下发 `ChannelKeyBinder` 的通道值。AI 控制命令不再直接写 PWM，而是按配置通道合成 `keydown`/`keyup`，复用键盘绑定、速度曲线和同一条 DATA LINK 控制循环；松键后由 binder 按原有衰减逻辑回中。手动按键或摇杆仍可按既有优先级覆盖 AI 动作。
 >
 > **媒体内容可见**：媒体工具的结果作为 `function_call_output.output` 内容块在同一轮回灌给模型——截图为 `input_image`，音频为内联 `file_data` 的 `input_file`。不需要额外一轮对话，也不清掉任何中间说明。音频为 WAV，模型能否解析取决于所用服务；若不支持，可改用 `transcribe_audio` 取转写文本。
 
@@ -176,8 +176,8 @@ window.AIMedia.registerEncoder('mp4-hardware', {
 - **XSS**：助手消息支持 Markdown 富文本渲染（标题 / 有序与无序列表 / 引用 / 代码块 / 粗体斜体删除线 / 行内代码 / 链接），但渲染器全程使用 DOM API + `textContent`，不使用 `innerHTML`，链接仅放行 `http(s)`；用户消息、工具参数与结果一律 `textContent`。静态骨架是纯字面量模板，附件 URL 仅允许 `blob:` 与 `data:image/`。
 - **SSRF**：`baseURL` 仅允许 http(s)，默认拒绝 `9.* / 10.* / 11.* / 21.* / 30.* / 127.* / 192.168.* / 172.16-31.* / 169.254.* / localhost` 等私网地址；访问局域网自建模型服务需在配置页显式勾选「允许内网地址」。同源相对代理路径按当前页面 origin 解析并放行。
 - **密钥**：按需求存于浏览器 `localStorage`，使用密码框输入、不写日志、`ConfigManager.exportConfigJson()` 复制配置时会剔除 `agent.apiKey`。公网部署仍建议改用同源代理 + 服务端环境变量保存密钥（此时浏览器可不填 API Key）。
-- **物理安全**：`write_control_command` 与 `set_video_config` **不需要二次确认**，由模型直接下发——控制帧是短时动作且有 20Hz 控制循环约束，对端视频参数不驱动车辆。通道值仍强制钳制 1000~2000、非法值回中 1500。旧配置项 `agent.security.requireControlConfirm` 已废弃并自动清理。
-- **Shell 命令（RCE 边界）**：`write_shell_command` 复用控制台既有的远程 Shell 能力，不新增服务端执行面，但由模型触发必须更严格——`confirmAlways` 强制逐条确认（不受全局开关影响），确认框原样展示命令；拒绝空命令、>1024 字符、含 `\r`/`\n`/NUL 的命令（防一次写入多条绕过确认）；日志只记录工具名与结果码，不打印命令内容；可在配置页整项关闭。提示词与工具描述均明确其**仅用于调试运维**，禁止用它探测通道映射或驾驶车辆——此前模型曾因提示词写「典型映射 CH1 油门、CH2 转向」而在「前进」时改用 Shell 查配置，现已改为固定映射并加入旧配置迁移。
+- **物理安全**：`write_control_command` 与 `set_video_config` **不需要二次确认**，由模型直接下发——控制命令是短时方向动作且有 20Hz 控制循环约束，对端视频参数不驱动车辆。方向只映射为对应通道的键盘按下/松开，仍由 `ChannelKeyBinder` 统一钳制 1000~2000、松键回中 1500；时长限制在 0.5~10s。旧配置项 `agent.security.requireControlConfirm` 已废弃并自动清理。
+- **Shell 命令（RCE 边界）**：`write_shell_command` 复用控制台既有的远程 Shell 能力，不新增服务端执行面，但由模型触发必须更严格——`confirmAlways` 强制逐条确认（不受全局开关影响），确认框原样展示命令；拒绝空命令、>1024 字符、含 `\r`/`\n`/NUL 的命令（防一次写入多条绕过确认）；日志只记录工具名与结果码，不打印命令内容；可在配置页整项关闭。提示词与工具描述均明确其**仅仅当原厂发生故障时，才需要使用命令行上机器排查**，禁止用它探测通道映射、读取控制配置或驾驶车辆——此前模型曾因提示词写「典型映射 CH1 油门、CH2 转向」而在「前进」时改用 Shell 查配置，现已改为可配置映射并加入旧配置迁移。
 - **资源**：录制时长钳制（默认 30s）、截图最长边与质量可配、采集结束释放 AudioContext / tracks / ObjectURL；页面卸载时统一 revoke 所有 ObjectURL。
 
 ## 验收清单
@@ -187,12 +187,12 @@ window.AIMedia.registerEncoder('mp4-hardware', {
 3. 单击图标打开透明对话框；可拖动、关闭；窄屏为底部抽屉。
 4. 发送一句普通问题，回复逐字流式显示；点「停止生成」可中断。
 5. 发送「抓一张截图」→ 助手消息内先出现「⚙ 工具名」的紧凑 chip（一次可并列多个 function call），随后是助手文字回复；截图缩略图**不铺在对话流里**，而是收进对应 chip 的折叠详情，点击该 chip 才展开。「录 3 秒音频」同理，播放器与下载链接也在各自 chip 内。工具参数、结果摘要与附件都放在该工具的详情里，默认收起。模型仍在**同一轮**基于 `input_image` / `input_file` 直接描述画面或声音。
-6. 发送「把 16 通道回中」→ 直接写入 DATA LINK、不弹确认框，工具结果显示 `sentFrames` / `bytesPerFrame`。
+6. 发送「前进 1 秒」→ 直接执行、不弹确认框；工具参数只有 `direction` / `durationSeconds`，结果包含按键与通道值；对应通道条按键盘曲线变化，松键后回中。
 7. 刷新页面后历史对话仍在；历史会话列表可切换回旧会话，「＋ 新建会话」归档当前并开启新会话，每条右侧的红色 `×` 可删除对应会话（删当前会自动切换），界面无「清空历史」入口。
 8. 点击标题栏分享图标，剪贴板得到当前会话全部对话的 Markdown 文本（含工具调用详情）；空会话提示无内容可分享。
 8. 在 `console` 执行 `AITools.list()`、`AIMedia.getSourceStatus()`、`RCDataChannel.getState()`、`AIAgent.getRuntimeInfo()`，确认注册表、媒体源与桥接层可用。
 9. 关闭 `agent.enabled` 或取消 UI 显示控制里的「AI Agent 图标」后，图标消失且原有视频/遥控/终端功能不受影响。
 10. 未连接 VIDEO LINK 时调用媒体工具，应返回可读的降级提示而不是抛异常。
 11. 捕获一次请求体，确认 `tools` 含 6 个工具且 `input[0].content === ConfigManager.getAgentConfig().systemPrompt`（或等价的用户指令）；调用 `write_shell_command` 应弹出含命令原文的确认框，取消不写入 CMD LINK，含换行的命令被拒绝。
-12. 默认提示词与 `write_control_command` / `write_shell_command` 描述都写明固定映射（ch1 前后、ch2 左右）且 Shell 仅用于调试运维；发送「前进」时模型应直接调用 `write_control_command`，不会调用 Shell 查配置。
-12. 工具列表不含 `get_video_clip`；`get_audio_clip` 返回 `container:'wav'`、`sampleRate`、`frames` 与 `audioId`，界面附件为 WAV。`transcribe_audio` 只接受 `audioId`（不录音），Mock `{baseURL}/v1/tools/asr` 返回 `{text}` 后把文字回传模型且不重复回灌附件；传无效 `audioId` 返回可读错误。
+12. 默认提示词与 `write_control_command` / `write_shell_command` 描述都写明可配置映射（默认 ch1 前后、ch2 左右）、方向/时长接口，且 Shell 仅仅当原厂发生故障时才需要上机器排查；发送「前进」时模型应直接调用 `write_control_command`，不会调用 Shell 查配置。
+12. 工具列表不含 `get_video_clip`；`write_control_command` 参数只有 `direction`（8 方向）与 `durationSeconds`（≥0.5s），不含 `action`/`channels`/`channelArray`/`holdMs`。`get_audio_clip` 返回 `container:'wav'`、`sampleRate`、`frames` 与 `audioId`，界面附件为 WAV。`transcribe_audio` 只接受 `audioId`（不录音），Mock `{baseURL}/v1/tools/asr` 返回 `{text}` 后把文字回传模型且不重复回灌附件；传无效 `audioId` 返回可读错误。

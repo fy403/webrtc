@@ -346,11 +346,11 @@
                     <label class="vis-toggle"><input type="checkbox" id="agentTool_get_audio_clip" checked> 录制音频 (16bit WAV)</label>
                     <label class="vis-toggle"><input type="checkbox" id="agentTool_transcribe_audio" checked> 转写已有音频为文字（服务端 ASR）</label>
                     <label class="vis-toggle"><input type="checkbox" id="agentTool_get_video_screenshot" checked> 抓取视频截图</label>
-                    <label class="vis-toggle"><input type="checkbox" id="agentTool_write_control_command" checked> 写入控制帧（PWM / 回中 / 心跳）</label>
+                    <label class="vis-toggle"><input type="checkbox" id="agentTool_write_control_command" checked> 写入控制命令（方向 / 时长）</label>
                     <label class="vis-toggle"><input type="checkbox" id="agentTool_set_video_config" checked> 调整对端视频参数（分辨率/码率/帧率）</label>
-                    <label class="vis-toggle"><input type="checkbox" id="agentTool_write_shell_command" checked> 写入 Shell 命令（高危）</label>
+                    <label class="vis-toggle"><input type="checkbox" id="agentTool_write_shell_command" checked> 写入 Shell 命令（仅原厂故障排查）</label>
                 </div>
-                <div class="help-text">在 ai_tools.js 注册的新工具会出现在运行时，可在此按需开关；Shell 命令始终逐条二次确认</div>
+                <div class="help-text">在 ai_tools.js 注册的新工具会出现在运行时，可在此按需开关；控制命令复用键盘控制逻辑，按方向/时长执行；Shell 命令仅仅当原厂发生故障时才需要上机器排查，并始终逐条二次确认</div>
             </div>
             <div class="config-grid">
                 <div class="form-group">
@@ -368,12 +368,24 @@
             </div>
             <div class="config-grid">
                 <div class="form-group">
+                    <label class="form-label">前后通道索引 (0~15)</label>
+                    <input type="number" class="form-input" id="agentControlForwardBackwardChannel" min="0" max="15" step="1">
+                    <div class="help-text">默认 0（ch1），正向前进、反向后退；需与左右通道不同</div>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">左右通道索引 (0~15)</label>
+                    <input type="number" class="form-input" id="agentControlLeftRightChannel" min="0" max="15" step="1">
+                    <div class="help-text">默认 1（ch2），正向右转、反向左转；复用该通道现有键位与曲线</div>
+                </div>
+            </div>
+            <div class="config-grid">
+                <div class="form-group">
                     <label class="form-label">音频压缩</label>
                     <div class="help-text">音频固定为 16bit PCM WAV；截图固定作为视觉输入回传模型，均无需配置</div>
                 </div>
                 <div class="form-group">
                     <label class="form-label">命令授权</label>
-                    <div class="help-text">控制帧与对端视频参数直接执行；只有 Shell 命令强制逐条二次确认，无需配置</div>
+                    <div class="help-text">控制命令与对端视频参数直接执行；Shell 命令仅用于原厂故障排查，并强制逐条二次确认，无需配置</div>
                 </div>
             </div>
 
@@ -1143,6 +1155,10 @@
             aiSetValue('agentScreenshotMaxEdge', media.screenshotMaxEdge);
             aiSetValue('agentScreenshotQuality', media.screenshotQuality);
 
+            const control = cfg.control || {};
+            aiSetValue('agentControlForwardBackwardChannel', control.forwardBackwardChannel);
+            aiSetValue('agentControlLeftRightChannel', control.leftRightChannel);
+
             const security = cfg.security || {};
             aiSetChecked('agentAllowPrivateNetwork', security.allowPrivateNetwork, false);
 
@@ -1214,6 +1230,10 @@
                     screenshotQuality: aiReadNumber('agentScreenshotQuality', 0.1, 1, 0.8),
                     // 截图视觉输入固定开启，不提供选择
                     attachScreenshotToModel: true
+                },
+                control: {
+                    forwardBackwardChannel: Math.round(aiReadNumber('agentControlForwardBackwardChannel', 0, 15, 0)),
+                    leftRightChannel: Math.round(aiReadNumber('agentControlLeftRightChannel', 0, 15, 1))
                 },
                 security: {
                     allowPrivateNetwork: aiReadChecked('agentAllowPrivateNetwork', false)

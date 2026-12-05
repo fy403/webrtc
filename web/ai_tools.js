@@ -35,9 +35,9 @@
         try {
             const cfg = (global.ConfigManager && global.ConfigManager.getAgentConfig)
                 ? global.ConfigManager.getAgentConfig() : null;
-            return cfg || { tools: {}, media: {}, security: {} };
+            return cfg || { tools: {}, media: {}, security: {}, control: {} };
         } catch (e) {
-            return { tools: {}, media: {}, security: {} };
+            return { tools: {}, media: {}, security: {}, control: {} };
         }
     }
 
@@ -490,69 +490,85 @@
         register({
             name: 'write_control_command',
             group: 'control',
-            description: '向 DATA LINK 写入 RCProtocolV2 控制帧来驾驶车辆：16 通道 PWM（71 字节、1000~2000μs、中位 1500）、全通道回中停止、心跳帧。固定映射：ch1（索引0）控制前后、ch2（索引1）控制左右，其余保持 1500；前进设 ch1>1500、后退设 ch1<1500、转向设 ch2 偏离 1500。操作者要求移动时直接用本工具，无需查配置或用 Shell。控制帧直接下发、不需要二次确认（只有 Shell 工具需要授权）。',
+            description: '按方向驾驶车辆：只需传 direction（8 个方向：前进/后退/左转/右转/左前/右前/左后/右后，或对应英文别名）和 durationSeconds（≥0.5s，最大 10s）。前后/左右通道在配置页指定（默认索引 0/1）；工具复用键盘按键绑定与 ChannelKeyBinder 曲线，把方向转换成对应 keydown/keyup，由现有 DATA LINK 20Hz 控制循环发送，松键后按键盘逻辑回中。不要传 PWM 通道数组，不要查配置或用 Shell。直接执行、不需要二次确认（只有 Shell 工具需要授权）。',
             parameters: {
                 type: 'object',
                 properties: {
-                    action: {
+                    direction: {
                         type: 'string',
-                        enum: ['control', 'stop', 'heartbeat'],
-                        description: 'control=16 通道 PWM 控制帧；stop=全通道回中；heartbeat=心跳帧'
+                        enum: [
+                            'forward', 'backward', 'left', 'right',
+                            'forward_left', 'forward_right', 'backward_left', 'backward_right',
+                            '前进', '后退', '左转', '右转', '左前', '右前', '左后', '右后'
+                        ],
+                        description: '移动方向。8 个方向：前进/后退/左转/右转/左前/右前/左后/右后；英文可用 forward/backward/left/right/forward_left/forward_right/backward_left/backward_right'
                     },
-                    channels: {
-                        type: 'object',
-                        description: '16 通道 PWM 对象，键为 ch1..ch16，取值 1000~2000，缺省回中 1500。固定映射：ch1=前后（>1500 前进），ch2=左右（>1500 一个方向），其余保持 1500'
-                    },
-                    channelArray: {
-                        type: 'array',
-                        items: { type: 'number' },
-                        description: '16 通道 PWM 值的数组形式，与 channels 二选一'
-                    },
-                    holdMs: {
+                    durationSeconds: {
                         type: 'number',
-                        description: 'control 动作持续下发时长（毫秒），0 表示只发一帧，最大 10000'
+                        minimum: 0.5,
+                        maximum: 10,
+                        description: '持续时间（秒），最小 0.5s、最大 10s；到时自动松开按键并回中'
                     }
                 },
+                required: ['direction', 'durationSeconds'],
                 additionalProperties: false
             },
             timeoutMs: 20000,
             execute: async (args) => {
                 const bridge = global.RCDataChannel;
-                if (!bridge) return fail('控制通道桥接层未就绪：请确认主页 DATA LINK 模块已加载完成');
+                if (!bridge || !bridge.isConnected || !bridge.isConnected()) {
+                    return fail('DATA LINK 未连接（数据通道未打开），无法下发控制');
+                }
+                const binder = global.channelKeyBinder;
+                if (!binder || typeof binder.getBinding !== 'function' || typeof binder.getAllChannelValues !== 'function') {
+                    return fail('通道按键绑定器未就绪：请确认主页已加载 ChannelKeyBinder');
+                }
 
-                const action = normalizeAction(args);
-                let result;
-                switch (action) {
-                    case 'stop':
-                        result = await bridge.stop();
-                        break;
-                    case 'heartbeat':
-                        result = bridge.sendHeartbeat();
-                        break;
-                    case 'control': {
-                        const channels = args.channels || args.channelArray || null;
-                        const holdMs = clamp(args.holdMs, 0, 10000, 0);
-                        result = await bridge.sendControl(channels, holdMs);
-                        break;
+                const direction = normalizeControlDirection(args && args.direction);
+                if (!direction) return fail('direction 必须是 8 个方向之一：前进/后退/左转/右转/左前/右前/左后/右后');
+                const duration = Number(args && args.durationSeconds);
+                if (!Number.isFinite(duration) || duration < 0.5) return fail('durationSeconds 至少为 0.5 秒');
+                if (duration > 10) return fail('durationSeconds 最大为 10 秒');
+
+                const cfg = getConfig();
+                const control = (cfg && cfg.control) || {};
+                const fbIndex = Math.round(clamp(control.forwardBackwardChannel, 0, 15, 0));
+                const lrIndex = Math.round(clamp(control.leftRightChannel, 0, 15, 1));
+                if (fbIndex === lrIndex) {
+                    return fail('配置错误：前后通道与左右通道不能相同，请在 AI Agent 配置中修正');
+                }
+
+                const keys = resolveControlKeys(binder, fbIndex, lrIndex, direction);
+                if (keys.error) return fail(keys.error);
+
+                // 输入框有焦点时 ChannelKeyBinder 会忽略键盘事件；临时移开焦点，结束后恢复。
+                const previousFocus = global.document ? global.document.activeElement : null;
+                let channelValues = null;
+                try {
+                    if (previousFocus && typeof previousFocus.blur === 'function') previousFocus.blur();
+                    keys.codes.forEach(code => dispatchControlKey(code, 'keydown'));
+                    await new Promise(resolve => setTimeout(resolve, Math.round(duration * 1000)));
+                    channelValues = binder.getAllChannelValues();
+                } finally {
+                    keys.codes.forEach(code => dispatchControlKey(code, 'keyup'));
+                    if (previousFocus && previousFocus.isConnected && typeof previousFocus.focus === 'function') {
+                        previousFocus.focus();
                     }
-                    default:
-                        return fail('不支持的 action：' + action);
                 }
-                if (!result || result.ok === false) {
-                    return fail(result && result.reason ? result.reason : '数据通道未连接或发送失败');
-                }
+
                 return {
                     ok: true,
                     model: {
                         ok: true,
-                        action: action,
+                        direction: direction,
+                        directionLabel: CONTROL_DIRECTIONS[direction].label,
+                        durationSeconds: duration,
+                        forwardBackwardChannel: fbIndex,
+                        leftRightChannel: lrIndex,
+                        keys: keys.codes,
+                        channelValues: channelValues,
                         protocol: 'RCProtocolV2 binary frame (71 bytes)',
-                        sentFrames: result.sent || 1,
-                        bytesPerFrame: result.bytes || null,
-                        commandType: result.type || null,
-                        holdMs: result.holdMs || 0,
-                        channels: result.channels || null,
-                        note: '已写入 DATA LINK 控制通道。注意既有 20Hz 控制循环会持续下发操纵器数值，可能随后覆盖 PWM 值。'
+                        note: '已复用键盘控制逻辑：按通道绑定注入 keydown/keyup，ChannelKeyBinder 计算通道值，由现有 DATA LINK 20Hz 控制循环发送；松键后按同一套逻辑回中。'
                     },
                     attachment: null
                 };
@@ -599,7 +615,7 @@
         register({
             name: 'write_shell_command',
             group: 'control',
-            description: '向 CMD LINK 命令通道写入一条 Shell 命令，在车端远程 Shell 执行，仅用于调试与运维车载系统（查磁盘/进程/日志等）。禁止用于控制车辆、探测控制通道或读取控制配置——通道映射是固定的（ch1 前后、ch2 左右），驾驶请用 write_control_command。高危操作：每次都弹出二次确认，一次只允许一条命令。',
+            description: '向 CMD LINK 命令通道写入一条 Shell 命令，在车端远程 Shell 执行：仅仅当原厂发生故障时，才需要使用命令行上机器排查。禁止用于控制车辆、探测控制通道或读取控制配置——通道映射是固定的（ch1 前后、ch2 左右），驾驶请用 write_control_command。高危操作：每次都弹出二次确认，一次只允许一条命令。',
             parameters: {
                 type: 'object',
                 properties: {
@@ -664,10 +680,83 @@
         return null;
     }
 
-    function normalizeAction(args) {
-        const a = (typeof args.action === 'string') ? args.action.toLowerCase() : '';
-        if (['control', 'stop', 'heartbeat'].indexOf(a) >= 0) return a;
-        return 'control';
+    // ---------------------------------------------------------- 方向控制适配
+    // 8 个方向与键盘语义一致：前后/左右分别取对应通道的正向/反向键。
+    const CONTROL_DIRECTIONS = {
+        forward: { label: '前进', forward: 1, turn: 0 },
+        backward: { label: '后退', forward: -1, turn: 0 },
+        left: { label: '左转', forward: 0, turn: -1 },
+        right: { label: '右转', forward: 0, turn: 1 },
+        forward_left: { label: '左前', forward: 1, turn: -1 },
+        forward_right: { label: '右前', forward: 1, turn: 1 },
+        backward_left: { label: '左后', forward: -1, turn: -1 },
+        backward_right: { label: '右后', forward: -1, turn: 1 }
+    };
+
+    const DIRECTION_ALIASES = {
+        forward: 'forward', '前进': 'forward', '前': 'forward',
+        backward: 'backward', back: 'backward', '后退': 'backward', '后': 'backward',
+        left: 'left', '左转': 'left', '左': 'left',
+        right: 'right', '右转': 'right', '右': 'right',
+        forward_left: 'forward_left', forwardleft: 'forward_left', front_left: 'forward_left', '左前': 'forward_left', '前左': 'forward_left',
+        forward_right: 'forward_right', forwardright: 'forward_right', front_right: 'forward_right', '右前': 'forward_right', '前右': 'forward_right',
+        backward_left: 'backward_left', backwardleft: 'backward_left', back_left: 'backward_left', '左后': 'backward_left', '后左': 'backward_left',
+        backward_right: 'backward_right', backwardright: 'backward_right', back_right: 'backward_right', '右后': 'backward_right', '后右': 'backward_right'
+    };
+
+    function normalizeControlDirection(value) {
+        const raw = typeof value === 'string'
+            ? value.trim().toLowerCase().replace(/[-\s]+/g, '_')
+            : '';
+        const canonical = DIRECTION_ALIASES[raw];
+        return canonical && CONTROL_DIRECTIONS[canonical] ? canonical : null;
+    }
+
+    function keyCodeToKey(code) {
+        return (typeof code === 'string' && code.indexOf('Key') === 0)
+            ? code.slice(3).toLowerCase()
+            : code;
+    }
+
+    function dispatchControlKey(code, type) {
+        if (!code) return;
+        try {
+            const ev = new KeyboardEvent(type, {
+                code: code,
+                key: keyCodeToKey(code),
+                bubbles: true,
+                cancelable: true
+            });
+            global.dispatchEvent(ev);
+        } catch (e) {
+            console.warn(LOG, 'synthetic key event failed:', e && e.message);
+        }
+    }
+
+    function resolveControlKeys(binder, fbIndex, lrIndex, direction) {
+        const axis = CONTROL_DIRECTIONS[direction];
+        const fbBinding = binder.getBinding(fbIndex + 1);
+        const lrBinding = binder.getBinding(lrIndex + 1);
+        const keyFor = (binding, index, sign) => {
+            if (!binding) return { error: `通道 ${index}（ch${index + 1}）未绑定按键，请先在主页配置为连续按键模式` };
+            if (binding.type !== 'continuous') return { error: `通道 ${index}（ch${index + 1}）不是连续按键模式，无法按方向控制` };
+            if (!binding.positiveKey || !binding.negativeKey) return { error: `通道 ${index}（ch${index + 1}）缺少正向/反向按键绑定` };
+            // invert 会由 ChannelKeyBinder 翻转实际 PWM，这里按键盘操作后的物理方向选键。
+            const usePositive = binding.invert ? sign < 0 : sign > 0;
+            return { code: usePositive ? binding.positiveKey : binding.negativeKey };
+        };
+        const codes = [];
+        if (axis.forward) {
+            const r = keyFor(fbBinding, fbIndex, axis.forward);
+            if (r.error) return r;
+            codes.push(r.code);
+        }
+        if (axis.turn) {
+            const r = keyFor(lrBinding, lrIndex, axis.turn);
+            if (r.error) return r;
+            codes.push(r.code);
+        }
+        return { codes: codes.filter((code, i) => codes.indexOf(code) === i) };
     }
 
     // ------------------------------------------------------ Responses API 适配
