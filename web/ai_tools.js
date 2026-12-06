@@ -490,24 +490,24 @@
         register({
             name: 'write_control_command',
             group: 'control',
-            description: '按方向驾驶车辆：只需传 direction（8 个方向：前进/后退/左转/右转/左前/右前/左后/右后，或对应英文别名）和 durationSeconds（≥0.5s，最大 10s）。前后/左右通道在配置页指定（默认索引 0/1）；工具复用键盘按键绑定与 ChannelKeyBinder 曲线，把方向转换成对应 keydown/keyup，由现有 DATA LINK 20Hz 控制循环发送，松键后按键盘逻辑回中。不要传 PWM 通道数组，不要查配置或用 Shell。直接执行、不需要二次确认（只有 Shell 工具需要授权）。',
+            description: '按方向驾驶车辆：只需传 direction（6 个方位：前进/后退/左前/右前/左后/右后，或对应英文别名）和 durationSeconds（≥0.5s，单次最大 2s）。不支持纯左转/右转。前后/左右通道在配置页指定（默认索引 0/1）；工具复用键盘按键绑定与 ChannelKeyBinder 曲线，把方向转换成对应 keydown/keyup，由现有 DATA LINK 20Hz 控制循环发送，松键后按键盘逻辑回中。不要传 PWM 通道数组，不要查配置或用 Shell。直接执行、不需要二次确认（只有 Shell 工具需要授权）。',
             parameters: {
                 type: 'object',
                 properties: {
                     direction: {
                         type: 'string',
                         enum: [
-                            'forward', 'backward', 'left', 'right',
+                            'forward', 'backward',
                             'forward_left', 'forward_right', 'backward_left', 'backward_right',
-                            '前进', '后退', '左转', '右转', '左前', '右前', '左后', '右后'
+                            '前进', '后退', '左前', '右前', '左后', '右后'
                         ],
-                        description: '移动方向。8 个方向：前进/后退/左转/右转/左前/右前/左后/右后；英文可用 forward/backward/left/right/forward_left/forward_right/backward_left/backward_right'
+                        description: '移动方位。仅 6 个：前进/后退/左前/右前/左后/右后；英文可用 forward/backward/forward_left/forward_right/backward_left/backward_right。不支持纯左转/右转'
                     },
                     durationSeconds: {
                         type: 'number',
                         minimum: 0.5,
-                        maximum: 10,
-                        description: '持续时间（秒），最小 0.5s、最大 10s；到时自动松开按键并回中'
+                        maximum: 2,
+                        description: '持续时间（秒），最小 0.5s、单次最大 2s；到时自动松开按键并回中'
                     }
                 },
                 required: ['direction', 'durationSeconds'],
@@ -525,10 +525,10 @@
                 }
 
                 const direction = normalizeControlDirection(args && args.direction);
-                if (!direction) return fail('direction 必须是 8 个方向之一：前进/后退/左转/右转/左前/右前/左后/右后');
+                if (!direction) return fail('direction 必须是 6 个方位之一：前进/后退/左前/右前/左后/右后（不支持纯左转/右转）');
                 const duration = Number(args && args.durationSeconds);
                 if (!Number.isFinite(duration) || duration < 0.5) return fail('durationSeconds 至少为 0.5 秒');
-                if (duration > 10) return fail('durationSeconds 最大为 10 秒');
+                if (duration > 2) return fail('单次移动时长不能超过 2 秒');
 
                 const cfg = getConfig();
                 const control = (cfg && cfg.control) || {};
@@ -578,34 +578,70 @@
         register({
             name: 'set_video_config',
             group: 'control',
-            description: '调整对端（车端）视频编码参数：通过 DATA LINK 下发 video_config JSON 命令，设置远端推送视频的分辨率、码率与帧率。不驱动车辆，但会立即改变你看到的画面清晰度与流畅度。直接下发、不需要二次确认（只有 Shell 工具需要授权）。',
+            description: '调整对端（车端）视频参数并/或切换视角：下发 video_config JSON 设置分辨率/码率/帧率；switchCamera=true 时复用全局 C 键的 camera_switch 请求对端摄像头循环切换到下一个。不驱动车辆，但会改变你看到的画面；直接下发、不需要二次确认（只有 Shell 工具需要授权）。',
             parameters: {
                 type: 'object',
                 properties: {
-                    fps: { type: 'number', description: '对端视频目标帧率（fps），1~120；不填表示保持对端当前值' },
-                    bitrate: { type: 'number', description: '对端视频目标码率（bps），例如 4000000；不填表示保持对端当前值' },
-                    resolution: { type: 'string', description: '对端视频分辨率，例如 "1280x720"；"-1" 或不填表示保持对端当前值' }
+                    fps: { type: 'number', description: '对端视频目标帧率（fps），1~120；不填表示本次不改帧率' },
+                    bitrate: { type: 'number', description: '对端视频目标码率（bps），例如 4000000；不填表示本次不改码率' },
+                    resolution: { type: 'string', description: '对端视频分辨率，例如 "1280x720"；"-1" 或不填表示本次不改分辨率' },
+                    switchCamera: { type: 'boolean', description: 'true 时请求对端循环切换到下一个摄像头，与全局 C 键行为一致；可与视频参数同时传。四项至少提供一项' }
                 },
                 additionalProperties: false
             },
             timeoutMs: 20000,
             execute: async (args) => {
-                const bridge = global.RCDataChannel;
-                if (!bridge) return fail('控制通道桥接层未就绪：请确认主页 DATA LINK 模块已加载完成');
-                if (typeof bridge.sendVideoConfig !== 'function') return fail('桥接层未提供 sendVideoConfig');
-                const result = bridge.sendVideoConfig(args.fps, args.bitrate, args.resolution);
-                if (!result || result.ok === false) {
-                    return fail(result && result.reason ? result.reason : '数据通道未连接或发送失败');
+                args = args || {};
+                const hasVideoParams = args.fps != null || args.bitrate != null || args.resolution != null;
+                const wantsCameraSwitch = args.switchCamera === true;
+                if (!hasVideoParams && !wantsCameraSwitch) {
+                    return fail('请至少提供 fps、bitrate、resolution 或 switchCamera 中的一项');
                 }
+
+                if (hasVideoParams) {
+                    const bridge = global.RCDataChannel;
+                    if (!bridge) return fail('控制通道桥接层未就绪：请确认主页 DATA LINK 模块已加载完成');
+                    if (typeof bridge.sendVideoConfig !== 'function') return fail('桥接层未提供 sendVideoConfig');
+                    const result = bridge.sendVideoConfig(args.fps, args.bitrate, args.resolution);
+                    if (!result || result.ok === false) {
+                        return fail(result && result.reason ? result.reason : '数据通道未连接或发送失败');
+                    }
+                }
+
+                let cameraSwitchRequested = false;
+                if (wantsCameraSwitch) {
+                    const videoBridge = global.VideoRTC;
+                    if (!videoBridge || typeof videoBridge.requestCameraSwitch !== 'function') {
+                        return fail('视频链路桥接层未提供摄像头切换入口：请确认主页 video_rtc.js 已加载完成');
+                    }
+                    cameraSwitchRequested = !!videoBridge.requestCameraSwitch();
+                    if (!cameraSwitchRequested) {
+                        return fail('摄像头切换请求发送失败：视频数据通道未连接或未就绪');
+                    }
+                }
+
+                const notes = [];
+                if (hasVideoParams) {
+                    notes.push('已向对端下发视频参数（video_config），将调整分辨率/码率/帧率；实际生效值由对端决定');
+                }
+                if (cameraSwitchRequested) {
+                    notes.push('已请求对端循环切换到下一个摄像头（camera_switch），与全局 C 键行为一致');
+                }
+                notes.push('可抓一帧截图确认画面变化。');
+
                 return {
                     ok: true,
                     model: {
                         ok: true,
-                        protocol: 'JSON text over DataChannel (video_config)',
+                        protocol: hasVideoParams && cameraSwitchRequested
+                            ? 'JSON text over DataChannel (video_config + camera_switch)'
+                            : (cameraSwitchRequested ? 'JSON text over DataChannel (camera_switch)' : 'JSON text over DataChannel (video_config)'),
                         fps: args.fps == null ? null : args.fps,
                         bitrate: args.bitrate == null ? null : args.bitrate,
                         resolution: args.resolution == null ? null : args.resolution,
-                        note: '已向对端下发视频参数（video_config），将调整对端推送视频的分辨率/码率/帧率；实际生效值由对端决定，可抓一帧截图确认画质与流畅度变化。'
+                        switchCamera: wantsCameraSwitch,
+                        cameraSwitchRequested: cameraSwitchRequested,
+                        note: notes.join('；')
                     },
                     attachment: null
                 };
@@ -681,12 +717,10 @@
     }
 
     // ---------------------------------------------------------- 方向控制适配
-    // 8 个方向与键盘语义一致：前后/左右分别取对应通道的正向/反向键。
+    // 只保留 6 个方位：前后直行 + 四个斜向；不提供纯左转/右转。
     const CONTROL_DIRECTIONS = {
         forward: { label: '前进', forward: 1, turn: 0 },
         backward: { label: '后退', forward: -1, turn: 0 },
-        left: { label: '左转', forward: 0, turn: -1 },
-        right: { label: '右转', forward: 0, turn: 1 },
         forward_left: { label: '左前', forward: 1, turn: -1 },
         forward_right: { label: '右前', forward: 1, turn: 1 },
         backward_left: { label: '左后', forward: -1, turn: -1 },
@@ -696,8 +730,6 @@
     const DIRECTION_ALIASES = {
         forward: 'forward', '前进': 'forward', '前': 'forward',
         backward: 'backward', back: 'backward', '后退': 'backward', '后': 'backward',
-        left: 'left', '左转': 'left', '左': 'left',
-        right: 'right', '右转': 'right', '右': 'right',
         forward_left: 'forward_left', forwardleft: 'forward_left', front_left: 'forward_left', '左前': 'forward_left', '前左': 'forward_left',
         forward_right: 'forward_right', forwardright: 'forward_right', front_right: 'forward_right', '右前': 'forward_right', '前右': 'forward_right',
         backward_left: 'backward_left', backwardleft: 'backward_left', back_left: 'backward_left', '左后': 'backward_left', '后左': 'backward_left',

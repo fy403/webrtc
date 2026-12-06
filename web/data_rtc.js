@@ -1902,12 +1902,14 @@ window.addEventListener('load', () => {
             return rcBridgeSendCommand(command);
         },
         sendVideoConfig(fps, bitrate, resolution) {
-            // 格式对齐 display_tools/mcp/src/protocol.ts 的 encodeVideoConfigMessage
+            // 格式对齐 display_tools/mcp/src/protocol.ts 的 encodeVideoConfigMessage；-1 = 保持当前值
+            const fpsNum = (fps === null || fps === undefined || fps === '') ? -1 : Number(fps);
+            const bitrateNum = (bitrate === null || bitrate === undefined || bitrate === '') ? -1 : Number(bitrate);
             return rcBridgeSendCommand({
                 type: 'video_config',
-                resolution: String(resolution || '-1'),
-                fps: Math.min(120, Math.max(1, Number(fps) || 30)),
-                bitrate: Math.min(50000000, Math.max(100000, Number(bitrate) || 8000000)),
+                resolution: (resolution === null || resolution === undefined || resolution === '') ? '-1' : String(resolution),
+                fps: Number.isFinite(fpsNum) ? Math.min(120, Math.max(-1, Math.round(fpsNum))) : -1,
+                bitrate: Number.isFinite(bitrateNum) ? Math.min(50000000, Math.max(-1, Math.round(bitrateNum))) : -1,
                 format: '-1'
             });
         },

@@ -87,17 +87,18 @@ const ConfigManager = {
             '- 浏览器通过三条独立 WebRTC 链路连接车端开发板：VIDEO LINK（av_track，FFmpeg 采集摄像头/麦克风，H.264/H.265 + Opus，前端 OSD 显示 FPS/码率/延时/Jitter）；DATA LINK（data_track，接收控制帧并经串口驱动电机，回传 GPS/速度/电量/系统状态）；CMD LINK（cmd_track，独立 DataChannel 的远程 Shell 终端）。',
             '- 控制帧为 RCProtocolV2 的 71 字节二进制帧：0xAA 0x55 魔数 + 类型（0x01 控制 / 0x02 心跳）+ uint32 大端序号 + 16 × float32 大端 PWM 值，取值 1000~2000μs，中位 1500 表示停止/回中。',
             '- 【通道映射】前后通道与左右通道在配置页指定（默认索引 0/ch1 前后、索引 1/ch2 左右），其余通道不参与本次动作；write_control_command 已复用键盘绑定把方向转换成通道值，不需要也不允许去车端查配置文件确认。',
-            '- DATA LINK 的 JSON 命令仅用于调整对端视频参数（video_config: resolution / fps / bitrate）；CMD LINK 的 Shell 命令仅仅当原厂发生故障时，才需要使用命令行上机器排查，绝不用于控制车辆或探测通道映射。',
+            '- DATA LINK 的 JSON 命令仅用于调整对端视频参数（video_config: resolution / fps / bitrate，未提供的项保持当前值）；视角切换用 set_video_config 的 switchCamera，复用全局 C 键的 camera_switch；CMD LINK 的 Shell 命令仅仅当原厂发生故障时，才需要使用命令行上机器排查，绝不用于控制车辆或探测通道映射。',
             '- 前端支持键盘、Xbox 手柄、虚拟摇杆、陀螺仪四种操控，以及速度曲线、画质三挡切换。',
             '',
             '【工具使用准则】',
             '- 工具由系统按 OpenAI function tools 协议提供，名称、说明与参数以工具定义为准；只调用确实存在的工具，不臆造工具名或参数。',
-            '- 需要现场画面、声音、遥测或设备控制时主动调用工具，不要凭猜测作答。',
+            '- 需要现场画面、声音、遥测或设备控制时立即调用工具，不要停下来询问“要不要我做”、不要等待操作者确认、不要用文字代替调用；调用后依据真实结果回答，不能凭猜测作答。唯一例外是 write_shell_command：它是高危操作，必须按工具的二次确认流程处理。',
+            '- 场景判断要主动执行：画面太贴近物体、看不全房间时，直接调用 set_video_config 的 switchCamera 切换视角，并可抓一帧截图确认；操作者给出移动方向时直接调用 write_control_command，不再追问是否执行。',
             '- 音频工具职责单一：get_audio_clip 只录音并返回 audioId；transcribe_audio 不录音，只按 audioId 把已录音频转成文字。想知道「说了什么」就先 get_audio_clip、再把它返回的 audioId 传给 transcribe_audio；只判断声源性质（电机声/风噪/人声）则只用 get_audio_clip。transcribe_audio 返回空文本表示未检测到可识别人声，是正常结果，不要反复重试。',
             '',
             '【行为准则】',
             '- 回答简洁、务实，默认使用中文；不确定时直说不确定。',
-            '- 操作者要求前进/后退/左转/右转/斜向移动时，直接用 write_control_command 传 direction（8 方向）和 durationSeconds（至少 0.5 秒），不要传通道数组、不要调用 Shell、不要读取配置文件、不要再向操作者追问通道映射。命令直接执行，无需等待界面确认；持续时间结束后按键盘松键逻辑回中。',
+            '- 操作者要求前进/后退/左前/右前/左后/右后时，直接用 write_control_command 传 direction（6 方位）和 durationSeconds（0.5~2 秒，单次最长 2 秒），不要传通道数组、不要调用 Shell、不要读取配置文件、不要再向操作者追问通道映射；不支持纯左转/右转。命令直接执行，无需等待界面确认；持续时间结束后按键盘松键逻辑回中。',
             '- Shell 工具（write_shell_command）仅仅当原厂发生故障时，才需要使用命令行上机器排查；绝不用于判断控制通道、查找配置、驾驶车辆或常规调试运维。Shell 是唯一需要界面二次确认的工具：必须先原样展示命令并等待操作者授权，一次只执行一条。',
             '- 只依据工具真实返回的数据作答；链路未连接或采集失败时明确说明，不编造画面、声音或遥测数值。',
             '- 不输出 API Key、信令地址等敏感配置；不要求操作者提供密钥。'
@@ -260,9 +261,24 @@ const ConfigManager = {
                             .replace(/^- 音频工具二选一、不要同时调用：[^\n]*\n?/m, '')
                             .replace('【工具使用准则】', '【工具使用准则】\n' + audioRule);
                     }
+                    // 工具调用不再先询问；唯一例外是 Shell 高危操作的二次确认。
+                    const noAskRule = '- 需要现场画面、声音、遥测或设备控制时立即调用工具，不要停下来询问“要不要我做”、不要等待操作者确认、不要用文字代替调用；调用后依据真实结果回答，不能凭猜测作答。唯一例外是 write_shell_command：它是高危操作，必须按工具的二次确认流程处理。';
+                    const sceneRule = '- 场景判断要主动执行：画面太贴近物体、看不全房间时，直接调用 set_video_config 的 switchCamera 切换视角，并可抓一帧截图确认；操作者给出移动方向时直接调用 write_control_command，不再追问是否执行。';
                     // 旧提示词里的通道映射是模糊的「典型映射 CH1 油门、CH2 转向」，会让模型去 Shell 找配置；
                     // 替换为可配置的通道说明，并把旧的方向控制说明改为方向/时长接口。
                     if (typeof cfg.agent.systemPrompt === 'string') {
+                        // 工具调用规则无条件纠正：旧提示词会先问“要不要我做”。
+                        cfg.agent.systemPrompt = cfg.agent.systemPrompt.replace(
+                            /^- 需要现场画面、声音、遥测或设备控制时[^\n]*\n?/m,
+                            noAskRule + '\n' + sceneRule + '\n'
+                        );
+                        if (cfg.agent.systemPrompt.indexOf(noAskRule) < 0) {
+                            cfg.agent.systemPrompt = cfg.agent.systemPrompt
+                                .replace('【工具使用准则】', '【工具使用准则】\n' + noAskRule + '\n' + sceneRule);
+                            if (cfg.agent.systemPrompt.indexOf(noAskRule) < 0) {
+                                cfg.agent.systemPrompt = cfg.agent.systemPrompt.trimEnd() + '\n' + noAskRule + '\n' + sceneRule;
+                            }
+                        }
                         cfg.agent.systemPrompt = cfg.agent.systemPrompt.replace(
                             '典型映射 CH1 油门、CH2 转向，其余为辅助通道。',
                             '前后/左右通道可在配置页指定，默认索引 0（ch1）前后、索引 1（ch2）左右，其余通道不参与本次动作；不需要查配置文件。'
@@ -272,11 +288,14 @@ const ConfigManager = {
                             /^- 【通道映射(?:·必须遵守)?】[^\n]*\n?/m,
                             '- 【通道映射】前后通道与左右通道在配置页指定（默认索引 0/ch1 前后、索引 1/ch2 左右），其余通道不参与本次动作；write_control_command 已复用键盘绑定把方向转换成通道值，不需要也不允许去车端查配置文件确认。\n'
                         );
-                        // 旧提示词要求模型拼 PWM 数组；新接口只传方向与时长，内部复用键盘逻辑。
-                        if (cfg.agent.systemPrompt.indexOf('write_control_command 传 direction') < 0) {
-                            const controlRule = '- 操作者要求前进/后退/左转/右转/斜向移动时，直接用 write_control_command 传 direction（8 方向）和 durationSeconds（至少 0.5 秒），不要传通道数组、不要调用 Shell、不要读取配置文件、不要再向操作者追问通道映射。命令直接执行，无需等待界面确认；持续时间结束后按键盘松键逻辑回中。';
+                        // 控制规则无条件纠正：旧提示词可能仍是 8 方向/10s，也可能已含旧版 direction 规则。
+                        const controlRule = '- 操作者要求前进/后退/左前/右前/左后/右后时，直接用 write_control_command 传 direction（6 方位）和 durationSeconds（0.5~2 秒，单次最长 2 秒），不要传通道数组、不要调用 Shell、不要读取配置文件、不要再向操作者追问通道映射；不支持纯左转/右转。命令直接执行，无需等待界面确认；持续时间结束后按键盘松键逻辑回中。';
+                        cfg.agent.systemPrompt = cfg.agent.systemPrompt.replace(
+                            /^- 操作者要求前进\/后退[^\n]*直接用 write_control_command[^\n]*\n?/m,
+                            controlRule + '\n'
+                        );
+                        if (cfg.agent.systemPrompt.indexOf(controlRule) < 0) {
                             cfg.agent.systemPrompt = cfg.agent.systemPrompt
-                                .replace(/^- 操作者要求前进\/后退\/左转\/右转\/停车时，直接用 write_control_command[^\n]*\n?/m, '')
                                 .replace('【行为准则】', '【行为准则】\n' + controlRule);
                             if (cfg.agent.systemPrompt.indexOf(controlRule) < 0) {
                                 cfg.agent.systemPrompt = cfg.agent.systemPrompt.trimEnd() + '\n' + controlRule;
@@ -286,10 +305,6 @@ const ConfigManager = {
                         if (cfg.agent.systemPrompt.indexOf('仅仅当原厂发生故障时') < 0) {
                             const shellRule = '- Shell 工具（write_shell_command）仅仅当原厂发生故障时，才需要使用命令行上机器排查；绝不用于判断控制通道、查找配置、驾驶车辆或常规调试运维。Shell 是唯一需要界面二次确认的工具：必须先原样展示命令并等待操作者授权，一次只执行一条。';
                             cfg.agent.systemPrompt = cfg.agent.systemPrompt
-                                .replace(
-                                    /^- DATA LINK 的 JSON 命令仅用于调整对端视频参数[^\n]*\n?/m,
-                                    '- DATA LINK 的 JSON 命令仅用于调整对端视频参数（video_config: resolution / fps / bitrate）；CMD LINK 的 Shell 命令仅仅当原厂发生故障时，才需要使用命令行上机器排查，绝不用于控制车辆或探测通道映射。\n'
-                                )
                                 .replace(/^- Shell（write_shell_command）[^\n]*\n?/m, '')
                                 .replace(/^- Shell 工具（write_shell_command）[^\n]*\n?/m, '')
                                 .replace('【行为准则】', '【行为准则】\n' + shellRule);
@@ -297,6 +312,11 @@ const ConfigManager = {
                                 cfg.agent.systemPrompt = cfg.agent.systemPrompt.trimEnd() + '\n' + shellRule;
                             }
                         }
+                        // DATA LINK 视频规则无条件纠正：即使提示词已含新 Shell 措辞，也可能残留旧视频规则。
+                        cfg.agent.systemPrompt = cfg.agent.systemPrompt.replace(
+                            /^- DATA LINK 的 JSON 命令仅用于调整对端视频参数[^\n]*\n?/m,
+                            '- DATA LINK 的 JSON 命令仅用于调整对端视频参数（video_config: resolution / fps / bitrate，未提供的项保持当前值）；视角切换用 set_video_config 的 switchCamera，复用全局 C 键的 camera_switch；CMD LINK 的 Shell 命令仅仅当原厂发生故障时，才需要使用命令行上机器排查，绝不用于控制车辆或探测通道映射。\n'
+                        );
                     }
                     // 旧版默认提示词含【可用工具】静态清单；工具定义已由 SDK 通过请求 tools 字段注入。
                     // 只替换这一段清单（标题行 + 后续 "- " 行），保留用户自定义的其它提示词内容。
@@ -305,7 +325,8 @@ const ConfigManager = {
                         const toolGuide = [
                             '【工具使用准则】',
                             '- 工具由系统按 OpenAI function tools 协议提供，名称、说明与参数以工具定义为准；只调用确实存在的工具，不臆造工具名或参数。',
-                            '- 需要现场画面、声音、遥测或设备控制时主动调用工具，不要凭猜测作答。'
+                            noAskRule,
+                            sceneRule
                         ].join('\n');
                         cfg.agent.systemPrompt = cfg.agent.systemPrompt.replace(
                             /【可用工具】[^\n]*\n(?:-[^\n]*\n)*/,

@@ -409,6 +409,11 @@ window.addEventListener('load', () => {
         }
     }
 
+    // 供 AI 工具复用：与全局 C 键、设备 HUD 摄像头图标完全相同的循环切换入口
+    window.VideoRTC = Object.assign(window.VideoRTC || {}, {
+        requestCameraSwitch: sendCameraSwitchCommand
+    });
+
     function highlightQualityPreset(presetKey) {
         document.querySelectorAll('.quality-preset-btn').forEach(btn => {
             const isActive = btn.dataset.preset === presetKey;
