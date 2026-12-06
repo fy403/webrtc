@@ -109,11 +109,38 @@ std::string randomId(size_t length) {
   return id;
 }
 
+// 从远端 SDP 中解析指定媒体类型的 a=mid 值。
+// 浏览器 offer 的 mid 通常是 "0"/"1"/"2"，本端 track 必须使用相同 mid，
+// 否则 libdatachannel 无法把本地 track 与远端 m-line 配对，会把视频拒成
+// m=video 0 并另发一次重协商 offer；Chrome 不接受 m-line 顺序变化，连接会卡死。
+static std::string findMediaMid(const std::string &sdp,
+                                const std::string &kind) {
+  std::istringstream iss(sdp);
+  std::string line;
+  bool inTarget = false;
+  while (std::getline(iss, line)) {
+    if (!line.empty() && line.back() == '\r')
+      line.pop_back();
+    if (line.rfind("m=", 0) == 0) {
+      inTarget = (line.rfind("m=" + kind + " ", 0) == 0);
+      continue;
+    }
+    if (inTarget && line.rfind("a=mid:", 0) == 0) {
+      std::string mid = line.substr(6);
+      if (!mid.empty())
+        return mid;
+    }
+  }
+  return "";
+}
+
 // 创建并设置 PeerConnection
 shared_ptr<rtc::PeerConnection> WebRTCPublisher::createPeerConnection(
     const rtc::Configuration &config,
     weak_ptr<rtc::WebSocket> wws,
-    const std::string &id) {
+    const std::string &id,
+    const std::string &videoMid,
+    const std::string &audioMid) {
   auto pc = std::make_shared<rtc::PeerConnection>(config);
 
   pc->onGatheringStateChange([](rtc::PeerConnection::GatheringState state) {
@@ -161,7 +188,7 @@ shared_ptr<rtc::PeerConnection> WebRTCPublisher::createPeerConnection(
     std::cout << "Using video codec: " << video_codec << std::endl;
 
     // Create video track and add to connection
-    rtc::Description::Video media("video",
+    rtc::Description::Video media(videoMid.empty() ? "video" : videoMid,
                                   rtc::Description::Direction::SendOnly);
 
     // 根据编码器类型添加相应的codec
@@ -278,7 +305,7 @@ shared_ptr<rtc::PeerConnection> WebRTCPublisher::createPeerConnection(
   }
 
   if (audio_capturer_ != nullptr && audio_capturer_->is_running()) {
-    rtc::Description::Audio audio_media("audio",
+    rtc::Description::Audio audio_media(audioMid.empty() ? "audio" : audioMid,
                                         rtc::Description::Direction::SendRecv);
     audio_media.addOpusCodec(111); // Add Opus codec with payload type 111
     uint32_t audio_ssrc = dis(gen);
@@ -1035,6 +1062,11 @@ void WebRTCPublisher::setupWebSocketCallbacks(std::shared_ptr<rtc::WebSocket> ws
         return;
       }
     }
+    std::string remoteSdp;
+    if (type == "offer" || type == "answer") {
+      remoteSdp = message["description"].get<std::string>();
+    }
+
     // 先释放锁再创建新 PC，避免 createPeerConnection 内部加锁产生死锁
     if (need_create) {
       {
@@ -1042,12 +1074,15 @@ void WebRTCPublisher::setupWebSocketCallbacks(std::shared_ptr<rtc::WebSocket> ws
         remoteCandidateKeys_.erase(id);
       }
       std::cout << "Answering to " + id << std::endl;
-      pc = createPeerConnection(config, wws, id);
+      std::string videoMid = type == "offer" ? findMediaMid(remoteSdp, "video") : "";
+      std::string audioMid = type == "offer" ? findMediaMid(remoteSdp, "audio") : "";
+      std::cout << "Using remote mids: video=" << videoMid
+                << ", audio=" << audioMid << std::endl;
+      pc = createPeerConnection(config, wws, id, videoMid, audioMid);
     }
 
     if (type == "offer" || type == "answer") {
-      auto sdp = message["description"].get<std::string>();
-      pc->setRemoteDescription(rtc::Description(sdp, type));
+      pc->setRemoteDescription(rtc::Description(remoteSdp, type));
     } else if (type == "candidate") {
       auto sdp = message["candidate"].get<std::string>();
       auto mid = message["mid"].get<std::string>();

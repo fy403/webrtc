@@ -110,7 +110,9 @@ private:
   shared_ptr<rtc::PeerConnection> createPeerConnection(
       const rtc::Configuration &config,
       weak_ptr<rtc::WebSocket> wws,
-      const std::string &id);
+      const std::string &id,
+      const std::string &videoMid = "",
+      const std::string &audioMid = "");
 };
 
 #endif // WEBRTC_PUBLISHER_H

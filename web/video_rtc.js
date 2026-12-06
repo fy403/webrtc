@@ -385,6 +385,30 @@ window.addEventListener('load', () => {
         sendVideoParams(dc);
     }
 
+    // 请求对端循环切换下一个摄像头（与设备 HUD 上的摄像头图标行为一致）
+    function sendCameraSwitchCommand() {
+        const activeIds = Object.keys(dataChannelMap);
+        if (activeIds.length === 0) {
+            updateStatus('No data channel connected');
+            return false;
+        }
+        const dc = dataChannelMap[activeIds[0]];
+        if (!dc || dc.readyState !== 'open') {
+            updateStatus('Data channel not ready');
+            return false;
+        }
+        try {
+            dc.send(JSON.stringify({ type: 'camera_switch' }));
+            console.log('Sent camera switch command');
+            updateStatus('Camera switch requested');
+            return true;
+        } catch (e) {
+            console.error('Error sending camera switch command:', e);
+            updateStatus('Failed to request camera switch: ' + e.message);
+            return false;
+        }
+    }
+
     function highlightQualityPreset(presetKey) {
         document.querySelectorAll('.quality-preset-btn').forEach(btn => {
             const isActive = btn.dataset.preset === presetKey;
@@ -464,6 +488,15 @@ window.addEventListener('load', () => {
         const nextIdx = (curIdx + 1) % presetOrder.length;
         applyQualityPreset(presetOrder[nextIdx]);
         showQualityDisplay(presetOrder[nextIdx]);
+    });
+
+    // 全局 C 键：请求对端摄像头循环切换到下一个
+    document.addEventListener('keydown', (e) => {
+        if (e.code !== 'KeyC' || e.repeat) return;
+        const el = document.activeElement;
+        if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) return;
+        e.preventDefault();
+        sendCameraSwitchCommand();
     });
 
     // 根据当前 fps/bitrate/resolution 匹配画质挡位
