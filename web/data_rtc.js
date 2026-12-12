@@ -1323,6 +1323,10 @@ window.addEventListener('load', () => {
                         delete dataDataChannelMap[id];
                     }
                     dataIsReconnecting = false; // 重置状态，允许重连
+                    // 对端没回 answer 时不能停在这里，持续重发 offer 直到连上
+                    if (!dataReconnectInterval && !dataManuallyDisconnected) {
+                        dataStartAutoReconnect(ws, id);
+                    }
                 }
             }
         }, 5000); // 5秒超时
