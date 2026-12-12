@@ -39,9 +39,11 @@ window.addEventListener('load', () => {
     // ICE 信息存储
     const iceInfoMap = {};
 
-    // 音频控制状态
-    let isMicMuted = false;
-    let isSpeakerMuted = false;
+    // 音频控制状态（持久化：刷新/重开页面沿用上次选择）
+    const MIC_MUTED_KEY = 'webrtc_mic_muted';
+    const SPEAKER_MUTED_KEY = 'webrtc_speaker_muted';
+    let isMicMuted = localStorage.getItem(MIC_MUTED_KEY) === 'true';
+    let isSpeakerMuted = localStorage.getItem(SPEAKER_MUTED_KEY) === 'true';
 
     // 更新 ICE 信息展示
     function updateIceInfoDisplay(id, type) {
@@ -874,8 +876,22 @@ window.addEventListener('load', () => {
     setInterval(updateVideoStats, 1000);
 
     // ========== 音频控制模块 ==========
+    /** 把当前静音状态同步到按钮外观和视频元素（页面启动时也要调用，恢复持久化状态）。 */
+    function applyMuteButtons() {
+        if (muteMicBtn) {
+            muteMicBtn.classList.toggle('btn-muted', isMicMuted);
+            muteMicBtn.textContent = isMicMuted ? '🎤 (MUTED)' : '🎤';
+        }
+        if (muteSpeakerBtn) {
+            muteSpeakerBtn.classList.toggle('btn-muted', isSpeakerMuted);
+            muteSpeakerBtn.textContent = isSpeakerMuted ? '🔊 (MUTED)' : '🔊';
+        }
+        if (remoteVideo) remoteVideo.muted = isSpeakerMuted;
+    }
+
     // 初始化音频控制按钮
     function initAudioControls() {
+        applyMuteButtons();
         // 麦克风静音按钮
         if (muteMicBtn) {
             muteMicBtn.addEventListener('click', () => {
@@ -891,12 +907,12 @@ window.addEventListener('load', () => {
                 }
 
                 isMicMuted = !isMicMuted;
+                localStorage.setItem(MIC_MUTED_KEY, isMicMuted.toString());
                 audioTracks.forEach(track => {
                     track.enabled = !isMicMuted;
                 });
 
-                muteMicBtn.classList.toggle('btn-muted', isMicMuted);
-                muteMicBtn.textContent = isMicMuted ? '🎤 (MUTED)' : '🎤';
+                applyMuteButtons();
                 updateStatus(isMicMuted ? 'Microphone muted' : 'Microphone unmuted');
 
                 // 如果麦克风静音,立即停止啸叫
@@ -910,10 +926,8 @@ window.addEventListener('load', () => {
         if (muteSpeakerBtn) {
             muteSpeakerBtn.addEventListener('click', () => {
                 isSpeakerMuted = !isSpeakerMuted;
-                remoteVideo.muted = isSpeakerMuted;
-
-                muteSpeakerBtn.classList.toggle('btn-muted', isSpeakerMuted);
-                muteSpeakerBtn.textContent = isSpeakerMuted ? '🔊 (MUTED)' : '🔊';
+                localStorage.setItem(SPEAKER_MUTED_KEY, isSpeakerMuted.toString());
+                applyMuteButtons();
                 updateStatus(isSpeakerMuted ? 'Speaker muted' : 'Speaker unmuted');
 
                 // 如果扬声器静音,立即停止啸叫
@@ -1120,6 +1134,8 @@ window.addEventListener('load', () => {
 
         // 诊断: 打印音频轨实际状态
         if (localStream) {
+            // 重启后 getUserMedia 返回的是全新轨道，必须重新应用持久化的静音状态
+            localStream.getAudioTracks().forEach(track => { track.enabled = !isMicMuted; });
             const audioTracks = localStream.getAudioTracks();
             console.log(`共 ${audioTracks.length} 个音频轨`);
             audioTracks.forEach((track, i) => {
@@ -1673,7 +1689,8 @@ window.addEventListener('load', () => {
             console.log(`${e.track.kind} track enabled:`, e.track.enabled, 'muted:', e.track.muted);
 
             // 设置视频元素属性
-            remoteVideo.muted = false; // 取消视频元素的静音
+            // 远端轨道到达/重连时沿用持久化的扬声器状态，不能无条件取消静音
+            remoteVideo.muted = isSpeakerMuted;
             remoteVideo.volume = 1.0; // 设置音频音量（如果有音频轨道）
 
             // ========== 视频轨道特殊优化 ==========
