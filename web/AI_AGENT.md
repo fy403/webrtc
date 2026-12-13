@@ -72,7 +72,7 @@
 
 > **工具定义由 SDK 自动注入**：`@openai/agents` 把 `AITools.toSDKTools()` 的结果写入请求的 `tools` 字段（`name` / `description` / `parameters`），模型直接可见。实测 `messages[0].content` 与 `agent.systemPrompt` 逐字相同，SDK 不会往系统提示词里追加工具说明。因此默认提示词**不再罗列工具清单**，只保留工具使用准则与行为约束，避免冗余以及新增工具后清单过期。
 
-> **工具调用不询问**：需要现场画面、声音、遥测或设备动作时直接调用工具，不要说“要不要我做”、不要等待确认；唯一例外是 `write_shell_command` 的强制二次确认。画面太贴近物体、看不全房间时，直接 `set_video_config` 传 `switchCamera:true` 切换视角并可抓一帧截图确认；操作者给出移动方向时直接调用 `write_control_command`。
+> **工具调用不询问**：需要现场画面、声音、遥测或设备动作时直接调用工具，不要说“要不要我做”、不要等待确认；唯一例外是 `write_shell_command` 的强制二次确认。画面太贴近物体、看不全房间时，直接 `set_video_config` 传 `switchCamera:true` 切换视角并可抓一帧截图确认；**目标人物在画面之外时，先切到下一个摄像头视角再看一帧，仍看不到就直接 `write_control_command` 尝试左右运动**（左前/右前/左后/右后这类带左右分量的短时斜向移动，工具不支持纯左/右）并抓截图确认，全程不要停下来问；操作者给出移动方向时直接调用 `write_control_command`。
 
 | 工具                      | 参数                                                                                                      | 返回                                                                                                                                                                                   |
 | ------------------------- | --------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -196,5 +196,5 @@ window.AIMedia.registerEncoder('mp4-hardware', {
 9. 关闭 `agent.enabled` 或取消 UI 显示控制里的「AI Agent 图标」后，图标消失且原有视频/遥控/终端功能不受影响。
 10. 未连接 VIDEO LINK 时调用媒体工具，应返回可读的降级提示而不是抛异常。
 11. 捕获一次请求体，确认 `tools` 含 6 个工具且 `input[0].content === ConfigManager.getAgentConfig().systemPrompt`（或等价的用户指令）；调用 `write_shell_command` 应弹出含命令原文的确认框，取消不写入 CMD LINK，含换行的命令被拒绝。
-12. 默认提示词与 `write_control_command` / `write_shell_command` 描述都写明可配置映射（默认 ch1 前后、ch2 左右）、方向/时长接口，且 Shell 仅仅当原厂发生故障时才需要上机器排查；发送「前进」时模型应直接调用 `write_control_command`，不会调用 Shell 查配置。
+12. 默认提示词与 `write_control_command` / `write_shell_command` 描述都写明可配置映射（默认 ch1 前后、ch2 左右）、方向/时长接口，且 Shell 仅仅当原厂发生故障时才需要上机器排查；发送「前进」时模型应直接调用 `write_control_command`，不会调用 Shell 查配置；目标人物在画面之外时应先切摄像头、再用带左右分量的斜向移动寻找，不停下来询问。
 12. 工具列表不含 `get_video_clip`；`write_control_command` 参数只有 `direction`（6 方位，不含纯左/右）与 `durationSeconds`（0.5s~配置上限，默认 1s），不含 `action`/`channels`/`channelArray`/`holdMs`。`get_audio_clip` 返回 `container:'wav'`、`sampleRate`、`frames` 与 `audioId`，界面附件为 WAV。`transcribe_audio` 只接受 `audioId`（不录音），Mock `{baseURL}/v1/tools/asr` 返回 `{text}` 后把文字回传模型且不重复回灌附件；传无效 `audioId` 返回可读错误。

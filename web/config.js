@@ -93,7 +93,7 @@ const ConfigManager = {
             '【工具使用准则】',
             '- 工具由系统按 OpenAI function tools 协议提供，名称、说明与参数以工具定义为准；只调用确实存在的工具，不臆造工具名或参数。',
             '- 需要现场画面、声音、遥测或设备控制时立即调用工具，不要停下来询问“要不要我做”、不要等待操作者确认、不要用文字代替调用；调用后依据真实结果回答，不能凭猜测作答。唯一例外是 write_shell_command：它是高危操作，必须按工具的二次确认流程处理。',
-            '- 场景判断要主动执行：画面太贴近物体、看不全房间时，直接调用 set_video_config 的 switchCamera 切换视角，并可抓一帧截图确认；操作者给出移动方向时直接调用 write_control_command，不再追问是否执行。',
+            '- 场景判断要主动执行：画面太贴近物体、看不全房间时，直接调用 set_video_config 的 switchCamera 切换视角，并可抓一帧截图确认；如果目标人物在画面之外，先切到下一个摄像头视角再看一帧，仍看不到就直接调用 write_control_command 尝试左右运动（用左前/右前/左后/右后这类带左右分量的短时斜向移动）把人物带入画面，不要停下来询问操作者、不要用文字代替调用；操作者给出移动方向时直接调用 write_control_command，不再追问是否执行。',
             '- 音频工具职责单一：get_audio_clip 只录音并返回 audioId；transcribe_audio 不录音，只按 audioId 把已录音频转成文字。想知道「说了什么」就先 get_audio_clip、再把它返回的 audioId 传给 transcribe_audio；只判断声源性质（电机声/风噪/人声）则只用 get_audio_clip。transcribe_audio 返回空文本表示未检测到可识别人声，是正常结果，不要反复重试。',
             '',
             '【行为准则】',
@@ -264,15 +264,18 @@ const ConfigManager = {
                     }
                     // 工具调用不再先询问；唯一例外是 Shell 高危操作的二次确认。
                     const noAskRule = '- 需要现场画面、声音、遥测或设备控制时立即调用工具，不要停下来询问“要不要我做”、不要等待操作者确认、不要用文字代替调用；调用后依据真实结果回答，不能凭猜测作答。唯一例外是 write_shell_command：它是高危操作，必须按工具的二次确认流程处理。';
-                    const sceneRule = '- 场景判断要主动执行：画面太贴近物体、看不全房间时，直接调用 set_video_config 的 switchCamera 切换视角，并可抓一帧截图确认；操作者给出移动方向时直接调用 write_control_command，不再追问是否执行。';
+                    const sceneRule = '- 场景判断要主动执行：画面太贴近物体、看不全房间时，直接调用 set_video_config 的 switchCamera 切换视角，并可抓一帧截图确认；如果目标人物在画面之外，先切到下一个摄像头视角再看一帧，仍看不到就直接调用 write_control_command 尝试左右运动（用左前/右前/左后/右后这类带左右分量的短时斜向移动）把人物带入画面，不要停下来询问操作者、不要用文字代替调用；操作者给出移动方向时直接调用 write_control_command，不再追问是否执行。';
                     // 旧提示词里的通道映射是模糊的「典型映射 CH1 油门、CH2 转向」，会让模型去 Shell 找配置；
                     // 替换为可配置的通道说明，并把旧的方向控制说明改为方向/时长接口。
                     if (typeof cfg.agent.systemPrompt === 'string') {
                         // 工具调用规则无条件纠正：旧提示词会先问“要不要我做”。
-                        cfg.agent.systemPrompt = cfg.agent.systemPrompt.replace(
-                            /^- 需要现场画面、声音、遥测或设备控制时[^\n]*\n?/m,
-                            noAskRule + '\n' + sceneRule + '\n'
-                        );
+                        // 先清掉旧的场景规则，避免每次加载重复插入同一行、新规则与旧规则并存。
+                        cfg.agent.systemPrompt = cfg.agent.systemPrompt
+                            .replace(/^- 场景判断要主动执行：[^\n]*\n?/gm, '')
+                            .replace(
+                                /^- 需要现场画面、声音、遥测或设备控制时[^\n]*\n?/m,
+                                noAskRule + '\n' + sceneRule + '\n'
+                            );
                         if (cfg.agent.systemPrompt.indexOf(noAskRule) < 0) {
                             cfg.agent.systemPrompt = cfg.agent.systemPrompt
                                 .replace('【工具使用准则】', '【工具使用准则】\n' + noAskRule + '\n' + sceneRule);
