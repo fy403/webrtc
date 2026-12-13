@@ -1,0 +1,34 @@
+# ---------------------------------------------------------------
+# XRTC CRSF BLE firmware default configuration (ASCII only!)
+# NOTE: idf.py reads this file with the system codec (GBK on
+#       Chinese Windows), so keep this file free of non-ASCII text.
+# ---------------------------------------------------------------
+
+# --- Bluetooth: NimBLE host + BLE controller (ESP32-S3 is BLE only) ---
+CONFIG_BT_ENABLED=y
+CONFIG_BT_BLUEDROID_ENABLED=n
+CONFIG_BT_NIMBLE_ENABLED=y
+CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1
+
+# --- NimBLE 缓冲（高频写入时不因 mbuf/ACL 耗尽而断连） ---
+CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=64
+CONFIG_BT_NIMBLE_ACL_BUF_COUNT=40
+
+# --- Console: ESP32-S3 native USB (USB-Serial-JTAG, e.g. COM8) ---
+# If the board is connected through the on-board USB-UART bridge
+# (CH343/CH340, GPIO43/44) instead, switch this to
+# CONFIG_ESP_CONSOLE_UART_DEFAULT=y and rebuild.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+
+# --- Local CRSF mirror on UART1 (GPIO43 TX / GPIO44 RX) ---
+CONFIG_XRTC_UART_CRSF_MIRROR=y
+CONFIG_XRTC_UART_CRSF_TX_GPIO=43
+CONFIG_XRTC_UART_CRSF_RX_GPIO=44
+CONFIG_XRTC_UART_CRSF_BAUD=420000
+# CONFIG_XRTC_UART_CRSF_INVERT_TX is not set
+
+# --- Failsafe watchdog tick also drives UART CRSF output at 50Hz ---
+CONFIG_XRTC_WATCHDOG_CHECK_MS=20
+
+# --- Logging ---
+CONFIG_LOG_DEFAULT_LEVEL_INFO=y
