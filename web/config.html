@@ -259,14 +259,14 @@
                 </div>
                 <div class="form-group">
                     <label class="form-label">模型名称</label>
-                    <input type="text" class="form-input" id="agentModel" placeholder="gpt-4o-mini">
+                    <input type="text" class="form-input" id="agentModel" placeholder="deepseek-flash">
                     <div class="help-text">需支持 function calling / tools</div>
                 </div>
             </div>
             <div class="config-grid">
                 <div class="form-group">
                     <label class="form-label">服务地址 (Base URL)</label>
-                    <input type="text" class="form-input" id="agentBaseURL" placeholder="https://api.openai.com/v1">
+                    <input type="text" class="form-input" id="agentBaseURL" placeholder="https://api.deepseek.com">
                     <div class="help-text">标准 Responses API：运行时请求 {Base URL}/responses；媒体附件经 {Base URL}/files 上传</div>
                 </div>
                 <div class="form-group">
@@ -1217,9 +1217,9 @@
             const promptInput = aiById('agentSystemPrompt');
             return {
                 enabled: aiReadChecked('agentEnabled', true),
-                baseURL: aiReadValue('agentBaseURL', ''),
+                baseURL: aiReadValue('agentBaseURL', 'https://api.deepseek.com'),
                 apiKey: keyInput ? keyInput.value : '',
-                model: aiReadValue('agentModel', 'gpt-4o-mini') || 'gpt-4o-mini',
+                model: aiReadValue('agentModel', 'deepseek-flash') || 'deepseek-flash',
                 proxyUrl: aiReadValue('agentProxyUrl', ''),
                 libBaseUrl: aiReadValue('agentLibBaseUrl', 'https://esm.sh') || 'https://esm.sh',
                 probePath: aiReadValue('agentProbePath', '/models'),

@@ -63,9 +63,9 @@ const ConfigManager = {
     // 说明见 web/AI_AGENT.md；apiKey 不会随配置 JSON 导出
     agent: {
         enabled: true,
-        baseURL: 'https://api.openai.com/v1',
+        baseURL: 'https://api.deepseek.com',
         apiKey: '',
-        model: 'gpt-4o-mini',
+        model: 'deepseek-flash',
         // 同源代理地址（可选）：填写后优先走代理，避免跨域与浏览器明文密钥
         proxyUrl: '',
         // ESM CDN 基址，可替换为本地 vendor 目录（例如 './vendor/esm'）
