@@ -5,6 +5,7 @@
 #include <random>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <mutex>
 #include <thread>
 #include <atomic>
@@ -22,6 +23,9 @@ using std::weak_ptr;
 using nlohmann::json;
 
 std::string randomId(size_t length);
+
+class AdaptiveQualityController;
+class NetworkQualityState;
 
 class WebRTCPublisher {
 public:
@@ -46,6 +50,15 @@ public:
   }
 
 private:
+  // ====== 弱网自适应（后台异步统计，不侵入采集/编码/发送流水线）======
+  std::unique_ptr<AdaptiveQualityController> adaptiveController_;
+  std::shared_ptr<NetworkQualityState> networkQuality_; // 对端 RTCP 反馈（多 peer 共享）
+  QualityBaseline manualBaseline_{}; // 启动/手动下发的满档基线
+  std::atomic<bool> adaptiveEnabled_{false};
+  std::atomic<bool> adaptiveStopped_{false}; // stop 开始后不再触碰 video_capturer_
+  void startAdaptiveController();
+  void stopAdaptiveController();
+
   std::string client_id_;
   Config *config_;
   std::shared_ptr<rtc::WebSocket> ws_;
@@ -59,6 +72,12 @@ private:
   // （信令线程的 onMessage 与 libdatachannel 工作线程的回调会同时访问）
   mutable std::mutex pcMapMutex_;
   mutable std::mutex dcMapMutex_;
+
+  // 每个 peer 已加入的远端 ICE 候选 key(addr:port)，去重并硬性限量。
+  // libjuice 每个 description 最多 20 个候选，塞满后 peer-reflexive 候选无法加入，
+  // 会导致 ICE failed。这里的计数必须在重建 PC 时清零。
+  std::unordered_map<std::string, std::unordered_set<std::string>> remoteCandidateKeys_;
+  std::mutex remoteCandidateMutex_;
 
   // 重连状态管理
   std::unordered_map<std::string, std::shared_ptr<std::thread>> reconnectThreads_;
@@ -91,7 +110,9 @@ private:
   shared_ptr<rtc::PeerConnection> createPeerConnection(
       const rtc::Configuration &config,
       weak_ptr<rtc::WebSocket> wws,
-      const std::string &id);
+      const std::string &id,
+      const std::string &videoMid = "",
+      const std::string &audioMid = "");
 };
 
 #endif // WEBRTC_PUBLISHER_H

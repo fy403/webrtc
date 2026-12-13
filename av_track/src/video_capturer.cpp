@@ -1372,3 +1372,56 @@ void VideoCapturer::update_timestamp_file() {
               << " steady_us=" << debug_now / 1000 << std::endl;
   }
 }
+
+// ==================== 弱网自适应只读接口 ====================
+// 几个 getter 只复制标量，不返回任何队列元素指针或 AVCodecContext*，
+// 不改动 capture/decode/filter/encode/send 五个 loop 的处理逻辑。
+
+QueueSnapshot VideoCapturer::get_queue_snapshot() const {
+  QueueSnapshot snap;
+  // SafeQueue::size() 内部持队列自身的 mutex，与 clear()/try_push() 互斥；
+  // capacity_ 为构造期常量，跨线程只读安全。
+  snap.send_size = send_queue_.size();
+  snap.send_capacity = send_queue_.capacity();
+  snap.encode_size = encode_queue_.size();
+  snap.encode_capacity = encode_queue_.capacity();
+  return snap;
+}
+
+QualityBaseline VideoCapturer::get_quality_baseline() {
+  QualityBaseline b;
+  // 锁顺序与 reconfigure() 一致：config_mutex_ → encoder_mutex_，避免 AB-BA。
+  // 只在此锁区间内复制标量，出锁后调用方不得持有任何流水线锁。
+  std::lock_guard<std::mutex> config_lock(config_mutex_);
+  std::lock_guard<std::mutex> encoder_lock(encoder_mutex_);
+  b.width = encoder_out_width_;
+  b.height = encoder_out_height_;
+  b.fps = framerate_;
+  if (encoder_) {
+    // get_context() 返回裸指针，close_encoder() 会 avcodec_free_context，
+    // 必须在 encoder_mutex_ 保护下读取并立刻复制标量，否则会 use-after-free。
+    AVCodecContext *ctx = encoder_->get_context();
+    if (ctx) {
+      b.bitrate_bps = ctx->bit_rate;
+    }
+  }
+  if (b.bitrate_bps <= 0) {
+    b.bitrate_bps = last_bitrate_;
+  }
+  return b;
+}
+
+bool VideoCapturer::is_adaptation_active() const {
+  // is_running_/is_paused_ 为原子量；is_udp_stream_ 构造后不再变化；
+  // has_track_callbacks() 自带 callbacks_mutex_。
+  return is_running_.load() && !is_paused_.load() && !is_udp_stream_ &&
+         has_track_callbacks();
+}
+
+SendLatencyWindow VideoCapturer::get_recent_send_latency(size_t max_frames) const {
+  // 只读取已有打点，不新增任何流水线逻辑。
+  if (!latency_tracker_) {
+    return SendLatencyWindow{};
+  }
+  return latency_tracker_->get_recent_send_latency(max_frames);
+}

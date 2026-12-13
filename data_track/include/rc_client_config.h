@@ -15,10 +15,9 @@ public:
     MotorControllerConfig motor_controller_config;
 
     // ========== SystemMonitor 配置参数（可选）==========
-    // 4G模块串口设备路径（例如：/dev/ttyACM0），空字符串表示不使用4G模块
+    // 【已废弃】网络信号强度改由 SignalMonitor 通过通用 Linux 接口异步采集，
+    // 不再打开任何 4G 模块串口；以下字段仅为兼容旧 config.txt 与构造函数保留，代码中不再读取。
     std::string system_monitor_gsm_port = "";
-
-    // 4G模块串口波特率（仅在 system_monitor_gsm_port 不为空时有效）
     int system_monitor_gsm_baudrate = 115200;
 
     // GPS模块串口设备路径（例如：/dev/ttyUSB0），空字符串表示不使用GPS模块
@@ -32,7 +31,7 @@ public:
     // 默认值：300ms，建议范围：200-500ms
     int watchdog_timeout_ms = 300;
     
-    // 检查是否配置了4G模块
+    // 【已废弃】保留以兼容旧配置，当前不再使用
     bool has4gConfig() const { return !system_monitor_gsm_port.empty(); }
 
     // 检查是否配置了GPS模块

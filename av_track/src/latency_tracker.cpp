@@ -147,6 +147,46 @@ LatencyTracker::LatencyStats LatencyTracker::get_stats() const {
     return stats;
 }
 
+SendLatencyWindow LatencyTracker::get_recent_send_latency(size_t max_count) const {
+    SendLatencyWindow out;
+    if (max_count == 0) {
+        return out;
+    }
+
+    std::lock_guard<std::mutex> lock(stats_mutex_);
+    const uint64_t last_id = last_frame_id_.load();
+    const size_t ring = std::min(ring_size_, static_cast<size_t>(last_id + 1));
+    const size_t count = std::min(ring, max_count);
+    if (count == 0) {
+        return out;
+    }
+    const uint64_t start_id = (last_id >= count) ? (last_id - count + 1) : 0;
+
+    double sum_ms = 0.0;
+    for (size_t i = 0; i < count; ++i) {
+        const uint64_t fid = start_id + i;
+        const auto& frame = frames_[index_of(fid)];
+        // 跳过被环形缓冲覆盖的旧槽位，以及缺少打点的帧
+        if (frame.frame_id != fid) continue;
+        if (!frame.has_stage[Stage::ENCODE] || !frame.has_stage[Stage::SEND]) continue;
+
+        const auto encode_us = std::chrono::duration_cast<std::chrono::microseconds>(
+            frame.times[Stage::ENCODE].time_since_epoch()).count();
+        const auto send_us = std::chrono::duration_cast<std::chrono::microseconds>(
+            frame.times[Stage::SEND].time_since_epoch()).count();
+        const double ms = static_cast<double>(send_us - encode_us) / 1000.0;
+        if (ms < 0.0) continue;
+
+        sum_ms += ms;
+        if (ms > out.max_ms) out.max_ms = ms;
+        ++out.samples;
+    }
+    if (out.samples > 0) {
+        out.avg_ms = sum_ms / static_cast<double>(out.samples);
+    }
+    return out;
+}
+
 void LatencyTracker::reset() {
     std::lock_guard<std::mutex> lock(stats_mutex_);
     for (size_t i = 0; i < ring_size_; ++i) {

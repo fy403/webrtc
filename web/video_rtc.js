@@ -39,9 +39,11 @@ window.addEventListener('load', () => {
     // ICE 信息存储
     const iceInfoMap = {};
 
-    // 音频控制状态
-    let isMicMuted = false;
-    let isSpeakerMuted = false;
+    // 音频控制状态（持久化：刷新/重开页面沿用上次选择）
+    const MIC_MUTED_KEY = 'webrtc_mic_muted';
+    const SPEAKER_MUTED_KEY = 'webrtc_speaker_muted';
+    let isMicMuted = localStorage.getItem(MIC_MUTED_KEY) === 'true';
+    let isSpeakerMuted = localStorage.getItem(SPEAKER_MUTED_KEY) === 'true';
 
     // 更新 ICE 信息展示
     function updateIceInfoDisplay(id, type) {
@@ -103,8 +105,8 @@ window.addEventListener('load', () => {
                                     const port = localCandidate.port || '--';
                                     const protocol = localCandidate.protocol || '--';
                                     const candidateType = localCandidate.candidateType || 'unknown';
-                                    localCandidateEl.textContent = `${address}:${port} (${protocol})`;
-                                    localCandidateEl.title = `Type: ${candidateType}\nPriority: ${localCandidate.priority || '--'}\nFoundation: ${localCandidate.foundation || '--'}\nRTT: ${rttText}`;
+                                    localCandidateEl.textContent = `${formatIceAddress(address)}:${port} (${protocol})`;
+                                    localCandidateEl.title = `Address: ${address}:${port}\nType: ${candidateType}\nPriority: ${localCandidate.priority || '--'}\nFoundation: ${localCandidate.foundation || '--'}\nRTT: ${rttText}`;
                                 }
 
                                 // 更新RTT显示
@@ -134,8 +136,8 @@ window.addEventListener('load', () => {
                                     const port = remoteCandidate.port || '--';
                                     const protocol = remoteCandidate.protocol || '--';
                                     const candidateType = remoteCandidate.candidateType || 'unknown';
-                                    remoteCandidateEl.textContent = `${address}:${port} (${protocol})`;
-                                    remoteCandidateEl.title = `Type: ${candidateType}\nPriority: ${remoteCandidate.priority || '--'}\nFoundation: ${remoteCandidate.foundation || '--'}`;
+                                    remoteCandidateEl.textContent = `${formatIceAddress(address)}:${port} (${protocol})`;
+                                    remoteCandidateEl.title = `Address: ${address}:${port}\nType: ${candidateType}\nPriority: ${remoteCandidate.priority || '--'}\nFoundation: ${remoteCandidate.foundation || '--'}`;
                                 }
                             }
                         }
@@ -385,6 +387,35 @@ window.addEventListener('load', () => {
         sendVideoParams(dc);
     }
 
+    // 请求对端循环切换下一个摄像头（与设备 HUD 上的摄像头图标行为一致）
+    function sendCameraSwitchCommand() {
+        const activeIds = Object.keys(dataChannelMap);
+        if (activeIds.length === 0) {
+            updateStatus('No data channel connected');
+            return false;
+        }
+        const dc = dataChannelMap[activeIds[0]];
+        if (!dc || dc.readyState !== 'open') {
+            updateStatus('Data channel not ready');
+            return false;
+        }
+        try {
+            dc.send(JSON.stringify({ type: 'camera_switch' }));
+            console.log('Sent camera switch command');
+            updateStatus('Camera switch requested');
+            return true;
+        } catch (e) {
+            console.error('Error sending camera switch command:', e);
+            updateStatus('Failed to request camera switch: ' + e.message);
+            return false;
+        }
+    }
+
+    // 供 AI 工具复用：与全局 C 键、设备 HUD 摄像头图标完全相同的循环切换入口
+    window.VideoRTC = Object.assign(window.VideoRTC || {}, {
+        requestCameraSwitch: sendCameraSwitchCommand
+    });
+
     function highlightQualityPreset(presetKey) {
         document.querySelectorAll('.quality-preset-btn').forEach(btn => {
             const isActive = btn.dataset.preset === presetKey;
@@ -464,6 +495,15 @@ window.addEventListener('load', () => {
         const nextIdx = (curIdx + 1) % presetOrder.length;
         applyQualityPreset(presetOrder[nextIdx]);
         showQualityDisplay(presetOrder[nextIdx]);
+    });
+
+    // 全局 C 键：请求对端摄像头循环切换到下一个
+    document.addEventListener('keydown', (e) => {
+        if (e.code !== 'KeyC' || e.repeat) return;
+        const el = document.activeElement;
+        if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) return;
+        e.preventDefault();
+        sendCameraSwitchCommand();
     });
 
     // 根据当前 fps/bitrate/resolution 匹配画质挡位
@@ -716,13 +756,37 @@ window.addEventListener('load', () => {
             lastBytesReceived = bytesReceived;
             lastTimestamp = now;
 
-            // 更新延迟
-            const jitterBufferDelay = ((videoStats.jitterBufferDelay || 0) / (videoStats.jitterBufferEmittedCount || 1)) * 1000;
-            const decodeTime = ((videoStats.totalDecodeTime || 0) / (videoStats.framesDecoded || 1)) * 1000;
-            const totalLatency = jitterBufferDelay + decodeTime;
+            // 更新延时指标：先用最近 1 秒的 stats 差分刷新指标，再显示。
+            // 不能直接用 jitterBufferDelay / jitterBufferEmittedCount：那是连接建立以来的
+            // 会话平均，会越跑越高、刷新页面才归零。
+            if (typeof PerformanceOptimizer !== 'undefined' &&
+                typeof PerformanceOptimizer.updateMetricsFromReport === 'function') {
+                PerformanceOptimizer.updateMetricsFromReport(videoStats);
+                const metrics = PerformanceOptimizer.metrics;
 
-            if (videoStatsElements.delay) {
-                videoStatsElements.delay.textContent = totalLatency.toFixed(0) + ' ms';
+                if (videoStatsElements.delay) {
+                    const delayVal = metrics.totalPlaybackDelay || 0;
+                    videoStatsElements.delay.textContent = delayVal.toFixed(0) + ' ms';
+                    if (delayVal > 200) {
+                        videoStatsElements.delay.style.color = '#FF4500';
+                    } else if (delayVal > 100) {
+                        videoStatsElements.delay.style.color = '#FFA500';
+                    } else {
+                        videoStatsElements.delay.style.color = '#32CD32';
+                    }
+                }
+
+                if (videoStatsElements.jitter) {
+                    const jitterVal = metrics.avgJitterBufferDelay || 0;
+                    videoStatsElements.jitter.textContent = jitterVal.toFixed(0) + ' ms';
+                    videoStatsElements.jitter.style.color = jitterVal > 50 ? '#FFA500' : '#32CD32';
+                }
+
+                if (videoStatsElements.decode) {
+                    const decodeVal = metrics.avgDecodeTime || 0;
+                    videoStatsElements.decode.textContent = decodeVal.toFixed(0) + ' ms';
+                    videoStatsElements.decode.style.color = decodeVal > 20 ? '#FFA500' : '#32CD32';
+                }
             }
 
             // 更新编解码器信息
@@ -751,46 +815,6 @@ window.addEventListener('load', () => {
             // 更新分辨率信息
             if (videoStats.frameWidth && videoStats.frameHeight && videoStatsElements.resolution) {
                 videoStatsElements.resolution.textContent = `${videoStats.frameWidth}x${videoStats.frameHeight}`;
-            }
-
-            // 更新优化器延时指标
-            if (typeof PerformanceOptimizer !== 'undefined' && PerformanceOptimizer.metrics) {
-                const metrics = PerformanceOptimizer.metrics;
-
-                // 总延迟
-                if (videoStatsElements.delay) {
-                    const delayVal = metrics.totalPlaybackDelay || 0;
-                    videoStatsElements.delay.textContent = delayVal.toFixed(0) + ' ms';
-                    if (delayVal > 200) {
-                        videoStatsElements.delay.style.color = '#FF4500';
-                    } else if (delayVal > 100) {
-                        videoStatsElements.delay.style.color = '#FFA500';
-                    } else {
-                        videoStatsElements.delay.style.color = '#32CD32';
-                    }
-                }
-
-                // Jitter Buffer 延迟
-                if (videoStatsElements.jitter) {
-                    const jitterVal = metrics.avgJitterBufferDelay || 0;
-                    videoStatsElements.jitter.textContent = jitterVal.toFixed(0) + ' ms';
-                    if (jitterVal > 50) {
-                        videoStatsElements.jitter.style.color = '#FFA500';
-                    } else {
-                        videoStatsElements.jitter.style.color = '#32CD32';
-                    }
-                }
-
-                // 解码延迟
-                if (videoStatsElements.decode) {
-                    const decodeVal = metrics.avgDecodeTime || 0;
-                    videoStatsElements.decode.textContent = decodeVal.toFixed(0) + ' ms';
-                    if (decodeVal > 20) {
-                        videoStatsElements.decode.style.color = '#FFA500';
-                    } else {
-                        videoStatsElements.decode.style.color = '#32CD32';
-                    }
-                }
             }
 
             // ========== 关键帧请求监控 ==========
@@ -852,8 +876,22 @@ window.addEventListener('load', () => {
     setInterval(updateVideoStats, 1000);
 
     // ========== 音频控制模块 ==========
+    /** 把当前静音状态同步到按钮外观和视频元素（页面启动时也要调用，恢复持久化状态）。 */
+    function applyMuteButtons() {
+        if (muteMicBtn) {
+            muteMicBtn.classList.toggle('btn-muted', isMicMuted);
+            muteMicBtn.textContent = isMicMuted ? '🎤 (MUTED)' : '🎤';
+        }
+        if (muteSpeakerBtn) {
+            muteSpeakerBtn.classList.toggle('btn-muted', isSpeakerMuted);
+            muteSpeakerBtn.textContent = isSpeakerMuted ? '🔊 (MUTED)' : '🔊';
+        }
+        if (remoteVideo) remoteVideo.muted = isSpeakerMuted;
+    }
+
     // 初始化音频控制按钮
     function initAudioControls() {
+        applyMuteButtons();
         // 麦克风静音按钮
         if (muteMicBtn) {
             muteMicBtn.addEventListener('click', () => {
@@ -869,12 +907,12 @@ window.addEventListener('load', () => {
                 }
 
                 isMicMuted = !isMicMuted;
+                localStorage.setItem(MIC_MUTED_KEY, isMicMuted.toString());
                 audioTracks.forEach(track => {
                     track.enabled = !isMicMuted;
                 });
 
-                muteMicBtn.classList.toggle('btn-muted', isMicMuted);
-                muteMicBtn.textContent = isMicMuted ? '🎤 (MUTED)' : '🎤';
+                applyMuteButtons();
                 updateStatus(isMicMuted ? 'Microphone muted' : 'Microphone unmuted');
 
                 // 如果麦克风静音,立即停止啸叫
@@ -888,10 +926,8 @@ window.addEventListener('load', () => {
         if (muteSpeakerBtn) {
             muteSpeakerBtn.addEventListener('click', () => {
                 isSpeakerMuted = !isSpeakerMuted;
-                remoteVideo.muted = isSpeakerMuted;
-
-                muteSpeakerBtn.classList.toggle('btn-muted', isSpeakerMuted);
-                muteSpeakerBtn.textContent = isSpeakerMuted ? '🔊 (MUTED)' : '🔊';
+                localStorage.setItem(SPEAKER_MUTED_KEY, isSpeakerMuted.toString());
+                applyMuteButtons();
                 updateStatus(isSpeakerMuted ? 'Speaker muted' : 'Speaker unmuted');
 
                 // 如果扬声器静音,立即停止啸叫
@@ -1098,6 +1134,8 @@ window.addEventListener('load', () => {
 
         // 诊断: 打印音频轨实际状态
         if (localStream) {
+            // 重启后 getUserMedia 返回的是全新轨道，必须重新应用持久化的静音状态
+            localStream.getAudioTracks().forEach(track => { track.enabled = !isMicMuted; });
             const audioTracks = localStream.getAudioTracks();
             console.log(`共 ${audioTracks.length} 个音频轨`);
             audioTracks.forEach((track, i) => {
@@ -1358,20 +1396,21 @@ window.addEventListener('load', () => {
             try {
                 const receiver = transceiver.receiver;
 
-                // ========== 权威 API：RTCRtpReceiver.jitterBufferTarget ==========
-                // Chrome 88+ 提供此属性，是控制 jitter buffer 最可靠的手段，
-                // 直接映射底层 x-google-max-playout-delay-ms，运行时 settable。
-                // 单位：秒。设为 0.05 (50ms)：略高于实测网络抖动(~36ms)，
-                // 既能吸收抖动、避免解码重排，又不浪费延迟。
-                // 注意：设太小(如20ms)会因抖动吸收不足触发丢帧/重排，反而更慢。
-                if ('jitterBufferTarget' in receiver) {
-                    try {
-                        receiver.jitterBufferTarget = 0.05; // 50ms
-                        console.log('jitterBufferTarget set to 50ms');
-                    } catch (e) {
-                        console.warn('Failed to set jitterBufferTarget:', e);
+                // ========== 固定 jitter buffer 目标 ==========
+                // Chrome 新旧版本分别暴露 jitterBufferTarget / playoutDelayHint，
+                // 单位都是秒、语义相同；两个都设(值一致)，避免只有一个生效时
+                // 浏览器自适应把 jitter buffer 逐步抬到 100ms+（刷新才复位）。
+                // 50ms 略高于实测网络抖动(~36ms)，既不浪费延迟也能吸收抖动。
+                ['jitterBufferTarget', 'playoutDelayHint'].forEach(key => {
+                    if (key in receiver) {
+                        try {
+                            receiver[key] = 0.05; // 50ms
+                            console.log(key + ' set to 50ms');
+                        } catch (e) {
+                            console.warn('Failed to set ' + key + ':', e);
+                        }
                     }
-                }
+                });
 
                 // 检查 getParameters 方法是否存在
                 if (typeof receiver.getParameters !== 'function') {
@@ -1650,7 +1689,8 @@ window.addEventListener('load', () => {
             console.log(`${e.track.kind} track enabled:`, e.track.enabled, 'muted:', e.track.muted);
 
             // 设置视频元素属性
-            remoteVideo.muted = false; // 取消视频元素的静音
+            // 远端轨道到达/重连时沿用持久化的扬声器状态，不能无条件取消静音
+            remoteVideo.muted = isSpeakerMuted;
             remoteVideo.volume = 1.0; // 设置音频音量（如果有音频轨道）
 
             // ========== 视频轨道特殊优化 ==========
@@ -2208,12 +2248,14 @@ window.addEventListener('load', () => {
             // 设置 peer connection 到优化器
             PerformanceOptimizer.setPeerConnection(pc);
 
-            // 从 WebRTC stats 更新性能指标
-            const metrics = await PerformanceOptimizer.getMetrics(true);
+            // 只读缓存指标：采样由 updateVideoStats() 每秒完成（含差分窗口计算）
+            const metrics = await PerformanceOptimizer.getMetrics();
 
-            // ========== 自适应优化策略 ==========
-
-            // 策略 1: 高延迟处理（> 150ms）
+            // ========== 监控告警 ==========
+            // 低延迟目标由 SDP(x-google-max-playout-delay-ms=50) 与
+            // receiver.jitterBufferTarget=0.05 固定。这里不再按瞬时抖动/丢包调大缓冲：
+            // 旧逻辑只升不降（回落条件依赖会话累计值 < 30ms，几乎永远达不到），
+            // 会把缓冲目标单向推高，只能靠刷新页面复位。
             if (metrics.totalPlaybackDelay > 150) {
                 console.warn('⚠️ 高延迟检测:', {
                     '总延迟': metrics.totalPlaybackDelay.toFixed(2) + 'ms',
@@ -2221,49 +2263,22 @@ window.addEventListener('load', () => {
                     '视频缓冲': metrics.videoBufferDelay.toFixed(2) + 'ms',
                     '解码延迟': metrics.avgDecodeTime.toFixed(2) + 'ms'
                 });
-
-                // 如果抖动缓冲区延迟过高，增加缓冲区以抗抖动
-                if (metrics.avgJitterBufferDelay > 50) {
-                    PerformanceOptimizer.adaptBufferSize(100, metrics.packetLossRate);
-                    console.log('📈 应用抗抖动模式：增加缓冲区');
-                }
-
-                // 如果视频元素缓冲过大，尝试减小
                 if (metrics.videoBufferDelay > 200) {
                     console.log('📉 视频元素缓冲过大，TODO：尝试优化');
-                    // 可以尝试调整播放速率或跳过缓冲
-                }
-            }
-            // 策略 2: 低延迟优化（< 80ms）- 可以更激进
-            else if (metrics.totalPlaybackDelay < 80) {
-                // 如果延迟很低且网络稳定，可以进一步优化
-                if (metrics.packetLossRate < 0.01 && metrics.avgJitterBufferDelay < 30) {
-                    PerformanceOptimizer.adaptBufferSize(30, 0);
-                    // console.log('✅ 低延迟模式：进一步优化缓冲区');
                 }
             }
 
-            // 策略 3: 丢帧处理
-            if (metrics.framesDropped > 0) {
-                const dropRate = metrics.framesDropped / (metrics.framesDecoded + metrics.framesDropped);
-                if (dropRate > 0.05) { // 丢帧率 > 5%
-                    console.warn('⚠️ 高丢帧率:', (dropRate * 100).toFixed(2) + '%');
-                    // 增加缓冲区以减少丢帧
-                    PerformanceOptimizer.adaptBufferSize(150, metrics.packetLossRate);
-                }
+            // 丢帧率用窗口值（累计丢帧率一旦超标就永远超标）
+            if (metrics.frameDropRate > 0.05) {
+                console.warn('⚠️ 高丢帧率:', (metrics.frameDropRate * 100).toFixed(2) + '%');
             }
 
-            // 策略 4: 帧率下降处理
             if (metrics.framesPerSecond > 0 && metrics.framesPerSecond < 25) {
                 console.warn('⚠️ 帧率下降:', metrics.framesPerSecond.toFixed(2) + 'fps');
-                // 可以尝试降低分辨率或调整编码参数
             }
 
-            // 策略 5: 丢包处理
-            if (metrics.packetLossRate > 0.02) { // 丢包率 > 2%
+            if (metrics.packetLossRate > 0.02) { // 最近窗口丢包率 > 2%
                 console.warn('⚠️ 高丢包率:', (metrics.packetLossRate * 100).toFixed(2) + '%');
-                // 增加缓冲区以应对网络抖动
-                PerformanceOptimizer.adaptBufferSize(200, metrics.packetLossRate);
             }
 
         }, 5000); // 每 5 秒检查一次

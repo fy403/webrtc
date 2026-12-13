@@ -6,6 +6,19 @@
     <meta content="width=device-width, initial-scale=1" name="viewport">
     <title>REMOTE RC SYSTEM</title>
     <link href="style.css" rel="stylesheet">
+    <link href="ai_agent.css" rel="stylesheet">
+    <style>
+        /* 隐藏 CMD LINK 后，连接卡片由 3 列收为 2 列；小屏保持单列 */
+        .connection-info-card.hide-cmd-link {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+
+        @media (max-width: 768px) {
+            .connection-info-card.hide-cmd-link {
+                grid-template-columns: minmax(0, 1fr);
+            }
+        }
+    </style>
 
     <script src="config.js"></script>
     <script src="rc_protocol_v2.js"></script>
@@ -20,9 +33,17 @@
     <script src="channel_key_binder.js"></script>
     <script src="data_rtc.js"></script>
     <script src="cmd_rtc.js"></script>
+    <!-- AI Agent：Classic 全局模块（媒体 / 会话 / 工具 / 界面） -->
+    <script src="ai_media.js"></script>
+    <script src="ai_session.js"></script>
+    <script src="ai_tools.js"></script>
+    <script src="ai_ui.js"></script>
     <!-- xterm.js for terminal rendering (UMD, creates global Terminal) -->
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.css" />
     <script src="https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.js"></script>
+    <!-- AI Agent 运行时：以 classic script 加载（内部再动态 import SDK），
+         这样 file:// 直接打开页面时也不会因 module CORS 导致运行时缺失 -->
+    <script src="ai_agent.mjs"></script>
 </head>
 
 <body>
@@ -212,6 +233,12 @@
                                         <circle class="pointer-center" cx="150" cy="150" r="8" fill="#FF4500" />
                                     </g>
                                 </svg>
+                                <!-- 油门档位数字（1/2/3/4，切换后持久化） -->
+                                <div class="throttle-gear-display" id="throttleGearDisplay"
+                                    title="油门档位（按 1/2/3/4 切换）">
+                                    <div class="throttle-gear-label">GEAR</div>
+                                    <div class="throttle-gear-number" id="throttleGearValue">4</div>
+                                </div>
                                 <div class="speed-display-value">
                                     <div class="vehicle-speed-number" id="vehicleSpeedValue">0</div>
                                     <div class="vehicle-speed-unit">km/h</div>
@@ -227,7 +254,7 @@
                     <!-- 右下角 - 系统状态显示面板 -->
                     <div class="system-status-panel">
                         <!-- CPU -->
-                        <div class="status-item cpu-status">
+                        <div class="status-item cpu-status" style="display:none">
                             <div class="status-icon-circle">
                                 <svg class="status-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                                     stroke-width="2">
@@ -248,7 +275,7 @@
 
 
                         <!-- Memory -->
-                        <div class="status-item memory-status">
+                        <div class="status-item memory-status" style="display:none">
                             <div class="status-icon-circle">
                                 <svg class="status-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                                     stroke-width="2">
@@ -267,7 +294,7 @@
                         </div>
 
                         <!-- Battery -->
-                        <div class="status-item battery-status" style="display:none">
+                        <div class="status-item battery-status">
                             <div class="status-icon-circle">
                                 <svg class="status-item-icon" id="batteryChargeIcon" viewBox="0 0 24 24" fill="none"
                                     stroke="currentColor" stroke-width="2" style="display:none">
@@ -285,6 +312,27 @@
                             </div>
                             <div class="status-item-bar">
                                 <div class="status-item-progress" id="batteryBar"></div>
+                            </div>
+                        </div>
+
+                        <!-- 车端网络信号强度（WiFi / 蜂窝，三格阶梯） -->
+                        <div class="status-item signal-status">
+                            <div class="status-icon-circle">
+                                <svg class="status-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                    stroke-width="2">
+                                    <line x1="4" y1="20" x2="4" y2="16" />
+                                    <line x1="10" y1="20" x2="10" y2="12" />
+                                    <line x1="16" y1="20" x2="16" y2="8" />
+                                </svg>
+                            </div>
+                            <div class="status-item-content">
+                                <div class="status-item-label">SIGNAL</div>
+                                <div class="status-item-value" id="signalValue">-- dBm</div>
+                            </div>
+                            <div class="signal-indicator" id="signalIndicator">
+                                <div class="signal-bar"></div>
+                                <div class="signal-bar"></div>
+                                <div class="signal-bar"></div>
                             </div>
                         </div>
 
@@ -382,10 +430,10 @@
                             </div>
                         </div>
 
-                        <div class="last-update">
+                        <div class="last-update" style="display:none">
                             <div class="hint">同步时间: <span id="lastUpdate">--</span></div>
                         </div>
-                        <div class="last-update">
+                        <div class="last-update" style="display:none">
                             <div class="hint">油门比例: <span id="throttleLimitIndicator">UNLIMITED</span></div>
                         </div>
                     </div>
@@ -794,6 +842,10 @@
                     <button class="terminal-restart-btn" id="restartAvBtn" title="重启音视频容器 (webrtc_av_track)">AV</button>
                     <button class="terminal-restart-btn" id="restartDataBtn"
                         title="重启控制信号容器 (webrtc_data_track)">DT</button>
+                    <button class="terminal-log-btn" id="logsAvBtn"
+                        title="查看音视频容器日志 (docker logs -f webrtc_av_track)">AV LOG</button>
+                    <button class="terminal-log-btn" id="logsDataBtn"
+                        title="查看控制信号容器日志 (docker logs -f webrtc_data_track)">DT LOG</button>
                     <button class="terminal-kill-btn" id="shellKillBtn" title="Ctrl+C (SIGINT)">C</button>
                     <button class="terminal-toggle-btn" id="shellTerminalToggleBtn" title="折叠终端">_</button>
                 </div>
@@ -917,6 +969,18 @@
             }
         }
 
+        // CMD LINK / SHELL TERMINAL 显示控制：手机端（device_type=phone）没有 CMD shell 链路，
+        // 不展示这两块信息；旧发送端 / C++ 车载端不上报该字段时保持显示。
+        // 由 data_rtc.js 收到 system_status 后调用。
+        window.applyCmdLinkVisibility = function (hide) {
+            const card = document.querySelector('.connection-info-card');
+            const cmdPanel = document.querySelector('.cmd-connection');
+            const shellPanel = document.getElementById('shellTerminalPanel');
+            if (card) card.classList.toggle('hide-cmd-link', !!hide);
+            if (cmdPanel) cmdPanel.style.display = hide ? 'none' : '';
+            if (shellPanel) shellPanel.style.display = hide ? 'none' : 'block';
+        };
+
         // 应用 UI 可见性配置
         function applyUIVisibility() {
             ConfigManager.init();
@@ -947,6 +1011,11 @@
 
             // 底部状态栏
             setVisible('#statusBar', vis.statusBar);
+
+            // 右侧 AI Agent 悬浮入口（由 agent.enabled 与 uiVisibility.aiAgent 双开关控制）
+            if (window.AIUI && typeof window.AIUI.applyVisibility === 'function') {
+                window.AIUI.applyVisibility();
+            }
         }
 
         // 页面加载完成后执行检查
@@ -1528,6 +1597,8 @@
         });
     </script>
 
+    <!-- AI Agent 悬浮组件挂载点（DOM 由 ai_ui.js 注入） -->
+    <div id="aiAgentRoot"></div>
 
 </body>
 

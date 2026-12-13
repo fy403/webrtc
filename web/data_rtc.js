@@ -24,6 +24,9 @@ window.addEventListener('load', () => {
     const dataPeerConnectionMap = {};
     const dataDataChannelMap = {};
     let dataCurrentDataChannel = null;
+    // AI Agent 桥接层状态订阅：声明提前，避免 load 回调中先调用 dataUpdateConnStatus 时触发 TDZ
+    const rcBridgeListeners = [];
+    let rcBridgeLastState = 'disconnected';
     let dataSignalingWs = null;
     let dataReconnectInterval = null; // PeerConnection 自动重连定时器
     let dataWsReconnectInterval = null; // WebSocket 重连定时器
@@ -80,8 +83,8 @@ window.addEventListener('load', () => {
                                     const port = localCandidate.port || '--';
                                     const protocol = localCandidate.protocol || '--';
                                     const candidateType = localCandidate.candidateType || 'unknown';
-                                    localCandidateEl.textContent = `${address}:${port} (${protocol})`;
-                                    localCandidateEl.title = `Type: ${candidateType}\nPriority: ${localCandidate.priority || '--'}\nFoundation: ${localCandidate.foundation || '--'}\nRTT: ${rttText}`;
+                                    localCandidateEl.textContent = `${formatIceAddress(address)}:${port} (${protocol})`;
+                                    localCandidateEl.title = `Address: ${address}:${port}\nType: ${candidateType}\nPriority: ${localCandidate.priority || '--'}\nFoundation: ${localCandidate.foundation || '--'}\nRTT: ${rttText}`;
                                 }
 
                                 // 更新RTT显示
@@ -107,8 +110,8 @@ window.addEventListener('load', () => {
                                     const port = remoteCandidate.port || '--';
                                     const protocol = remoteCandidate.protocol || '--';
                                     const candidateType = remoteCandidate.candidateType || 'unknown';
-                                    remoteCandidateEl.textContent = `${address}:${port} (${protocol})`;
-                                    remoteCandidateEl.title = `Type: ${candidateType}\nPriority: ${remoteCandidate.priority || '--'}\nFoundation: ${remoteCandidate.foundation || '--'}`;
+                                    remoteCandidateEl.textContent = `${formatIceAddress(address)}:${port} (${protocol})`;
+                                    remoteCandidateEl.title = `Address: ${address}:${port}\nType: ${candidateType}\nPriority: ${remoteCandidate.priority || '--'}\nFoundation: ${remoteCandidate.foundation || '--'}`;
                                 }
                             }
                         }
@@ -142,41 +145,20 @@ window.addEventListener('load', () => {
         S: false,
         D: false
     };
-    const dataThrottlePresets = {
-        Digit1: {
-            limit: 0.25,
-            label: '25%'
-        },
-        Digit2: {
-            limit: 0.5,
-            label: '50%'
-        },
-        Digit3: {
-            limit: 0.75,
-            label: '75%'
-        },
-        Digit4: {
-            limit: 1.0,
-            label: '100%'
-        },
-        Numpad1: {
-            limit: 0.25,
-            label: '25%'
-        },
-        Numpad2: {
-            limit: 0.5,
-            label: '50%'
-        },
-        Numpad3: {
-            limit: 0.75,
-            label: '75%'
-        },
-        Numpad4: {
-            limit: 1.0,
-            label: '100%'
-        },
-    };
-    let dataThrottleLimit = 1.0; // 默认不限速
+    // 油门档位：1/2/3/4（含小键盘）对应 25%/50%/75%/100%
+    const THROTTLE_LIMIT_KEY = 'webrtc_throttle_limit';
+    const dataThrottleGears = [
+        { gear: 1, limit: 0.25, label: '25%' },
+        { gear: 2, limit: 0.5, label: '50%' },
+        { gear: 3, limit: 0.75, label: '75%' },
+        { gear: 4, limit: 1.0, label: '100%' },
+    ];
+    const dataThrottlePresets = {};
+    dataThrottleGears.forEach(g => {
+        dataThrottlePresets[`Digit${g.gear}`] = g;
+        dataThrottlePresets[`Numpad${g.gear}`] = g;
+    });
+    let dataThrottleLimit = 1.0; // 默认不限速（4 档）
 
     // DOM references
     const dataElements = {
@@ -206,9 +188,13 @@ window.addEventListener('load', () => {
         txSpeedUnit: document.getElementById('txSpeedUnit'),
         rxSpeedUnit: document.getElementById('rxSpeedUnit'),
         cpuValue: document.getElementById('cpuValue'),
+        signalValue: document.getElementById('signalValue'),
+        signalBars: document.querySelectorAll('#signalIndicator .signal-bar'),
         lastUpdate: document.getElementById('lastUpdate'),
         speedValue: document.getElementById('speedValue'),
         throttleLimitIndicator: document.getElementById('throttleLimitIndicator'),
+        throttleGearValue: document.getElementById('throttleGearValue'),
+        throttleGearDisplay: document.getElementById('throttleGearDisplay'),
         // Controller status elements
         keyboardStatus: document.getElementById('keyboardStatus'),
         xboxStatus: document.getElementById('xboxStatus'),
@@ -233,6 +219,11 @@ window.addEventListener('load', () => {
         batteryLevel: -1, // 电量百分比 (-1 表示未收到)
         batteryCharging: false, // 是否充电中
         batteryReceived: false, // 是否已收到过电池数据
+        // 车端网络信号强度
+        signalType: 'none', // wifi / cellular / none
+        signalDbm: -999,    // 无效值 -999
+        signalValid: false,
+        signalLevel: 0,     // 0=无 1=差(红) 2=中等(黄) 3=优质(绿)
         // GPS data
         gpsLatitude: 0,
         gpsLongitude: 0,
@@ -241,15 +232,15 @@ window.addEventListener('load', () => {
         gpsSatellites: 0,
         homeLatitude: null,
         homeLongitude: null,
-        // IMU data for trajectory
-        accelAx: 0,
-        accelAy: 0,
-        accelAz: 0,
-        attitudePitch: 0,
-        attitudeRoll: 0,
+        // IMU 航向数据（用于 GPS 雷达箭头指向）
         attitudeYaw: 0,
         hasImuHeading: false, // true when IMU yaw data has been received
     };
+
+    // 右下角系统状态面板默认只展示：电量 / 信号强度 / 连接数。
+    // CPU、MEM 与「同步时间 / 油门比例」提示行在 index.html 里默认 display:none；
+    // 设为 true 可恢复 CPU/MEM 的面板更新（提示行需同时去掉对应 style）。
+    const SHOW_CPU_MEM = false;
 
     let uiSpeed = 0;
     let lastSentState = {
@@ -283,9 +274,36 @@ window.addEventListener('load', () => {
         console.log(text);
     }
 
+    // 读取持久化的档位，只接受预定义的 4 个限幅值，脏数据回落 4 档
+    function dataLoadThrottleLimit() {
+        try {
+            const saved = Number(localStorage.getItem(THROTTLE_LIMIT_KEY));
+            return dataThrottleGears.some(g => g.limit === saved) ? saved : 1.0;
+        } catch (e) {
+            return 1.0;
+        }
+    }
+
+    // 在左下角仪表盘中单独展示当前档位数字（1/2/3/4）
+    function dataUpdateThrottleGearDisplay(limit) {
+        const gear = dataThrottleGears.find(g => g.limit === limit);
+        if (dataElements.throttleGearValue) {
+            dataElements.throttleGearValue.textContent = gear ? String(gear.gear) : '--';
+        }
+        if (gear && dataElements.throttleGearDisplay) {
+            dataElements.throttleGearDisplay.title = `油门档位 ${gear.gear}/4 · 最大油门 ${gear.label}（按 1/2/3/4 切换）`;
+        }
+    }
+
     function dataSetThrottleLimit(limit, notify = true) {
         if (limit === dataThrottleLimit) return;
         dataThrottleLimit = limit;
+        try {
+            localStorage.setItem(THROTTLE_LIMIT_KEY, String(limit));
+        } catch (e) {
+            console.warn('保存油门档位失败:', e);
+        }
+        dataUpdateThrottleGearDisplay(limit);
         if (notify) dataShowThrottleLimitMessage(limit);
         // 立即按照新的限幅重新发送一次
         dataSendSbus(lastSentState.forward, lastSentState.turn);
@@ -479,6 +497,8 @@ window.addEventListener('load', () => {
     }
 
     function dataUpdateConnStatus(kind, text) {
+        // AI Agent 桥接层：集中广播连接状态，避免逐调用点插桩（唯一改动的既有函数体）
+        rcBridgeEmitState(kind, text);
         if (!dataElements.connStatus) return;
         const color = kind === 'connected' ? 'dot-green' : kind === 'connecting' ? 'dot-yellow' : 'dot-red';
         dataElements.connStatus.innerHTML =
@@ -601,6 +621,38 @@ window.addEventListener('load', () => {
         if (dataElements.lastUpdate) dataElements.lastUpdate.textContent = lastUpdate ? lastUpdate.toLocaleTimeString() : '--';
     }
 
+    /** 0=无 1=差(红) 2=中等(黄) 3=优质(绿)；阈值与 Android 接收端保持一致 */
+    function dataSignalLevel(type, dbm) {
+        if (!(dbm > -140 && dbm < -20)) return 0;
+        if (type === 'wifi') {
+            if (dbm >= -60) return 3;
+            if (dbm >= -75) return 2;
+            return 1;
+        }
+        if (dbm >= -90) return 3;
+        if (dbm >= -105) return 2;
+        return 1;
+    }
+
+    /** 三格阶梯 + dBm 数值：绿=优质 / 黄=中等 / 红=差 */
+    function updateSignalPanel() {
+        const lv = dataSystemStatus.signalLevel;
+        const colors = ['rgba(255,255,255,0.35)', '#ff1744', '#ff8c00', '#00c853'];
+        const color = colors[lv] || colors[0];
+        const bars = dataElements.signalBars || [];
+        bars.forEach((bar, i) => {
+            const on = i < lv;
+            bar.style.backgroundColor = on ? color : 'rgba(255,255,255,0.25)';
+            bar.style.boxShadow = on ? `0 0 6px ${color}` : 'none';
+        });
+        if (!dataElements.signalValue) return;
+        const prefix = dataSystemStatus.signalType === 'cellular' ? '移动 '
+            : (dataSystemStatus.signalType === 'wifi' ? 'Wifi ' : '');
+        dataElements.signalValue.textContent = dataSystemStatus.signalValid
+            ? `${prefix}${dataSystemStatus.signalDbm} dBm` : '-- dBm';
+        dataElements.signalValue.style.color = lv > 0 ? color : '';
+    }
+
     function updateSystemStatusPanel() {
         const {
             cpuUsage,
@@ -609,46 +661,48 @@ window.addEventListener('load', () => {
             connectionCount
         } = dataSystemStatus;
 
-        // 更新CPU状态 - 显示百分比数值
-        updateStatusItem('cpu', cpuUsage, cpuUsage, '%', 80);
-
-        // 更新内存状态 - 超过1024MB显示GB
-        const memPercent = memTotal > 0 ? (memUsed / memTotal) * 100 : 0;
-        let memValueText = '0 MB';
-        if (memUsed > 0) {
-            if (memUsed >= 1024) {
-                memValueText = `${(memUsed / 1024).toFixed(2)} GB`;
-            } else {
-                memValueText = `${memUsed} MB`;
+        // CPU / MEM 默认不展示；数据仍照常解析，打开 SHOW_CPU_MEM 即可恢复
+        if (SHOW_CPU_MEM) {
+            updateStatusItem('cpu', cpuUsage, cpuUsage, '%', 80);
+            const memPercent = memTotal > 0 ? (memUsed / memTotal) * 100 : 0;
+            let memValueText = '0 MB';
+            if (memUsed > 0) {
+                if (memUsed >= 1024) {
+                    memValueText = `${(memUsed / 1024).toFixed(2)} GB`;
+                } else {
+                    memValueText = `${memUsed} MB`;
+                }
             }
+            updateStatusItem('mem', memPercent, memValueText, 90);
         }
-        updateStatusItem('mem', memPercent, memValueText, 90);
 
-        // 更新连接数
+        // 连接数常驻显示（含 0，表示当前未连接）
         const connCountElement = document.getElementById('connCount');
         const connStatusItem = connCountElement?.closest('.status-item');
         if (connCountElement) {
             connCountElement.textContent = connectionCount || 0;
         }
         if (connStatusItem) {
-            connStatusItem.style.display = (connectionCount > 0) ? '' : 'none';
+            connStatusItem.style.display = '';
         }
 
         // 更新电池状态（电量百分比 + 充电图标）
         updateBatteryPanel();
+
+        // 更新车端网络信号强度（三格阶梯 + dBm）
+        updateSignalPanel();
     }
 
     function updateBatteryPanel() {
-        if (!dataSystemStatus.batteryReceived) return; // 未收到过电池数据则不显示
+        // 电量项常驻显示；未收到车端电池数据时保持 "--%" 占位
+        const batteryItem = dataElements.batteryValue?.closest('.status-item');
+        if (batteryItem) batteryItem.style.display = '';
+        if (!dataSystemStatus.batteryReceived) return;
 
         const {
             batteryLevel,
             batteryCharging
         } = dataSystemStatus;
-        const batteryItem = dataElements.batteryValue?.closest('.status-item');
-
-        // 显示电池块
-        if (batteryItem) batteryItem.style.display = '';
 
         // 电量数值
         if (dataElements.batteryValue) {
@@ -718,6 +772,9 @@ window.addEventListener('load', () => {
         return bytes;
     }
 
+    // 收到 system_status JSON 的帧计数：每 50 帧打印一次，避免日志刷屏
+    let statusJsonLogCount = 0;
+
     function dataParseSystemStatusFrame(data) {
         try {
             // Convert data array to string directly (raw JSON)
@@ -736,8 +793,19 @@ window.addEventListener('load', () => {
     }
 
     function dataHandleSystemStatusData(statusData) {
-        // console.log("Data: ", statusData)
         if (!statusData) return;
+
+        // 每 50 帧打印一次收到的 JSON（第 1、51、101 ... 帧）
+        if (++statusJsonLogCount % 50 === 1) {
+            console.log(`[Status] received JSON #${statusJsonLogCount}:`, JSON.stringify(statusData));
+        }
+
+        // 设备类型：手机端没有 CMD shell 链路，不显示 CMD LINK / SHELL TERMINAL；
+        // 字段缺失（旧发送端 / C++ 车载端）时恢复显示。
+        if (typeof window.applyCmdLinkVisibility === 'function') {
+            window.applyCmdLinkVisibility(statusData.device_type === 'phone');
+        }
+
         // 网速：Android 发送 bps，直接用于显示（Kbps = bps / 1000）
         if (statusData.rx_speed !== undefined) dataSystemStatus.rxSpeed = parseInt(statusData.rx_speed) / 1000;
         if (statusData.tx_speed !== undefined) dataSystemStatus.txSpeed = parseInt(statusData.tx_speed) / 1000;
@@ -773,12 +841,25 @@ window.addEventListener('load', () => {
             dataSystemStatus.connectionCount = parseInt(statusData.connection_count);
         }
 
-        // ---- IMU 数据（轨迹计算 / 水平方向） ----
-        if (statusData.accel_ax !== undefined) dataSystemStatus.accelAx = parseFloat(statusData.accel_ax);
-        if (statusData.accel_ay !== undefined) dataSystemStatus.accelAy = parseFloat(statusData.accel_ay);
-        if (statusData.accel_az !== undefined) dataSystemStatus.accelAz = parseFloat(statusData.accel_az);
-        if (statusData.attitude_pitch !== undefined) dataSystemStatus.attitudePitch = parseFloat(statusData.attitude_pitch);
-        if (statusData.attitude_roll !== undefined) dataSystemStatus.attitudeRoll = parseFloat(statusData.attitude_roll);
+        // 车端网络信号：Android 发送端上报 dBm；C++ 车载端上报 AT+CSQ（"20,99" → -113 + 2*20）
+        // 每帧重置，避免旧端不发该字段时残留过期强度
+        dataSystemStatus.signalType = 'none';
+        dataSystemStatus.signalDbm = -999;
+        if (statusData.signal_type !== undefined) {
+            dataSystemStatus.signalType = String(statusData.signal_type);
+        }
+        if (statusData.signal_dbm !== undefined) {
+            const dbm = parseInt(statusData.signal_dbm);
+            dataSystemStatus.signalDbm = Number.isFinite(dbm) ? dbm : -999;
+        } else if (statusData['4g_signal'] !== undefined) {
+            const csq = parseInt(String(statusData['4g_signal']).split(',')[0]);
+            dataSystemStatus.signalDbm = (csq >= 0 && csq <= 31) ? (-113 + 2 * csq) : -999;
+            dataSystemStatus.signalType = 'cellular';
+        }
+        dataSystemStatus.signalValid = dataSystemStatus.signalDbm > -140 && dataSystemStatus.signalDbm < -20;
+        dataSystemStatus.signalLevel = dataSignalLevel(dataSystemStatus.signalType, dataSystemStatus.signalDbm);
+
+        // ---- IMU 航向数据（GPS 雷达箭头方向） ----
         if (statusData.attitude_yaw !== undefined) {
             dataSystemStatus.attitudeYaw = parseFloat(statusData.attitude_yaw);
             dataSystemStatus.hasImuHeading = true; // 标记已收到 IMU 航向数据
@@ -1043,8 +1124,12 @@ window.addEventListener('load', () => {
 
     // 键盘 1/2/3/4 切换油门最大值
     window.addEventListener('keydown', dataHandleThrottlePreset);
-    // 初始化显示
-    if (dataElements.throttleLimitIndicator) dataElements.throttleLimitIndicator.textContent = '不限';
+    // 恢复上次档位并刷新仪表盘数字（默认 4 档 / 100%）
+    dataThrottleLimit = dataLoadThrottleLimit();
+    dataUpdateThrottleGearDisplay(dataThrottleLimit);
+    if (dataElements.throttleLimitIndicator) {
+        dataElements.throttleLimitIndicator.textContent = `${Math.round(dataThrottleLimit * 100)}%`;
+    }
 
     // GPS 经纬度显示开关（默认隐藏）
     const gpsToggle = document.getElementById('gpsToggle');
@@ -1238,6 +1323,10 @@ window.addEventListener('load', () => {
                         delete dataDataChannelMap[id];
                     }
                     dataIsReconnecting = false; // 重置状态，允许重连
+                    // 对端没回 answer 时不能停在这里，持续重发 offer 直到连上
+                    if (!dataReconnectInterval && !dataManuallyDisconnected) {
+                        dataStartAutoReconnect(ws, id);
+                    }
                 }
             }
         }, 5000); // 5秒超时
@@ -1408,7 +1497,6 @@ window.addEventListener('load', () => {
                     try {
                         const statusData = JSON.parse(ev.data);
                         if (statusData && typeof statusData === 'object') {
-                            console.log('Received JSON system status:', statusData);
                             dataHandleSystemStatusData(statusData);
                         }
                     } catch (e) {
@@ -1687,4 +1775,165 @@ window.addEventListener('load', () => {
         const pickRandom = () => characters.charAt(Math.floor(Math.random() * characters.length));
         return [...Array(length)].map(pickRandom).join('');
     }
+
+    // ==================== AI Agent 数据控制通道桥接层 ====================
+    // 纯加法：不改动 dataSendSbus / startControlLoop / 心跳 / 重连逻辑。
+    // 协议参考 display_tools/mcp/README.md 与 rc_protocol_v2.js：
+    //   - 控制帧 = RCProtocol.encode({ch1..ch16})，71 字节，1000~2000us，中位 1500
+    //   - JSON 命令 = dc.send(JSON.stringify({type: ...}))
+    // 注意：既有 startControlLoop() 以 20Hz 持续下发控制器值，AI 下发的控制帧会被
+    //       该循环覆盖，这是既有架构行为；控制命令适合短时动作或参数类命令。
+    function rcBridgeEmitState(kind, text) {
+        const connected = kind === 'connected' && !!dataCurrentDataChannel &&
+            dataCurrentDataChannel.readyState === 'open';
+        const state = connected ? 'connected' : (kind === 'connecting' ? 'connecting' : 'disconnected');
+        if (state === rcBridgeLastState) return;
+        rcBridgeLastState = state;
+        const payload = { state, connected, text: String(text || ''), at: Date.now() };
+        rcBridgeListeners.slice().forEach(fn => {
+            try {
+                fn(payload);
+            } catch (e) {
+                console.warn('[AIAgent] RCDataChannel listener error:', e && e.message);
+            }
+        });
+    }
+
+    function rcBridgeGuard() {
+        const dc = dataCurrentDataChannel;
+        if (!dc || dc.readyState !== 'open') {
+            return { ok: false, reason: 'DATA LINK 未连接（数据通道未打开）' };
+        }
+        return { ok: true, dc };
+    }
+
+    // 接受 {ch1..ch16} 或长度 16 的数组；缺省/非法值一律回中 1500，并钳制 1000~2000
+    function rcBridgeNormalizeChannels(input) {
+        const out = {};
+        const arr = Array.isArray(input) ? input : null;
+        const obj = (input && typeof input === 'object' && !Array.isArray(input)) ? input : null;
+        for (let i = 1; i <= 16; i++) {
+            const raw = arr ? arr[i - 1] : (obj ? obj['ch' + i] : undefined);
+            const n = Number(raw);
+            out['ch' + i] = Number.isFinite(n) ? Math.min(2000, Math.max(1000, n)) : 1500;
+        }
+        return out;
+    }
+
+    function rcBridgeSendFrame(channels) {
+        const guard = rcBridgeGuard();
+        if (!guard.ok) return guard;
+        try {
+            const frame = RCProtocol.encode(channels);
+            guard.dc.send(frame);
+            return { ok: true, bytes: frame.length, channels: channels };
+        } catch (e) {
+            return { ok: false, reason: '控制帧发送失败：' + (e && e.message ? e.message : e) };
+        }
+    }
+
+    // holdMs > 0 时按 100ms 间隔重复下发（对齐 MCP device_send_control 的持续写入语义）
+    function rcBridgeSendControl(channels, holdMs) {
+        const normalized = rcBridgeNormalizeChannels(channels);
+        const first = rcBridgeSendFrame(normalized);
+        if (!first.ok) return first;
+        const duration = Math.min(10000, Math.max(0, Number(holdMs) || 0));
+        if (duration < 100) {
+            return { ok: true, sent: 1, bytes: first.bytes, channels: normalized, holdMs: 0 };
+        }
+        return new Promise(resolve => {
+            let sent = 1;
+            const interval = setInterval(() => {
+                const r = rcBridgeSendFrame(normalized);
+                if (!r.ok) {
+                    clearInterval(interval);
+                    resolve({ ok: false, reason: r.reason, sent });
+                    return;
+                }
+                sent++;
+            }, 100);
+            setTimeout(() => {
+                clearInterval(interval);
+                resolve({ ok: true, sent, bytes: first.bytes, channels: normalized, holdMs: duration });
+            }, duration);
+        });
+    }
+
+    function rcBridgeSendCommand(command) {
+        const guard = rcBridgeGuard();
+        if (!guard.ok) return guard;
+        if (!command || typeof command !== 'object' || Array.isArray(command)) {
+            return { ok: false, reason: 'command 必须是对象' };
+        }
+        if (typeof command.type !== 'string' || !command.type.trim()) {
+            return { ok: false, reason: 'command 必须包含非空 type 字段（参考 MCP README）' };
+        }
+        // 限制体积，避免误发超大 JSON 堵塞数据通道
+        const text = JSON.stringify(command);
+        if (text.length > 4096) {
+            return { ok: false, reason: 'command JSON 超过 4096 字节，已拒绝' };
+        }
+        try {
+            guard.dc.send(text);
+            return { ok: true, bytes: text.length, type: command.type };
+        } catch (e) {
+            return { ok: false, reason: 'JSON 命令发送失败：' + (e && e.message ? e.message : e) };
+        }
+    }
+
+    window.RCDataChannel = {
+        isConnected() {
+            return rcBridgeGuard().ok;
+        },
+        getState() {
+            return { state: rcBridgeLastState, connected: rcBridgeGuard().ok };
+        },
+        sendControl(channels, holdMs) {
+            return rcBridgeSendControl(channels, holdMs);
+        },
+        sendHeartbeat() {
+            const guard = rcBridgeGuard();
+            if (!guard.ok) return guard;
+            try {
+                const frame = RCProtocol.encodeHeartbeat();
+                guard.dc.send(frame);
+                return { ok: true, bytes: frame.length };
+            } catch (e) {
+                return { ok: false, reason: '心跳帧发送失败：' + (e && e.message ? e.message : e) };
+            }
+        },
+        sendCommand(command) {
+            return rcBridgeSendCommand(command);
+        },
+        sendVideoConfig(fps, bitrate, resolution) {
+            // 格式对齐 display_tools/mcp/src/protocol.ts 的 encodeVideoConfigMessage；-1 = 保持当前值
+            const fpsNum = (fps === null || fps === undefined || fps === '') ? -1 : Number(fps);
+            const bitrateNum = (bitrate === null || bitrate === undefined || bitrate === '') ? -1 : Number(bitrate);
+            return rcBridgeSendCommand({
+                type: 'video_config',
+                resolution: (resolution === null || resolution === undefined || resolution === '') ? '-1' : String(resolution),
+                fps: Number.isFinite(fpsNum) ? Math.min(120, Math.max(-1, Math.round(fpsNum))) : -1,
+                bitrate: Number.isFinite(bitrateNum) ? Math.min(50000000, Math.max(-1, Math.round(bitrateNum))) : -1,
+                format: '-1'
+            });
+        },
+        // 全通道回中 1500，等价 MCP device_stop
+        stop() {
+            return rcBridgeSendControl(null, 0);
+        },
+        onStateChange(handler) {
+            if (typeof handler !== 'function') return () => {};
+            rcBridgeListeners.push(handler);
+            try {
+                handler({ state: rcBridgeLastState, connected: rcBridgeGuard().ok, text: '', at: Date.now() });
+            } catch (e) {
+                console.warn('[AIAgent] RCDataChannel initial state callback error:', e && e.message);
+            }
+            return () => {
+                const idx = rcBridgeListeners.indexOf(handler);
+                if (idx >= 0) rcBridgeListeners.splice(idx, 1);
+            };
+        }
+    };
+    // ==================== 桥接层 END ====================
 });

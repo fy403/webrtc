@@ -10,6 +10,16 @@
 #include <iostream>
 
 /**
+ * 最近 N 帧「编码完成 → sendFrame」排队延时的窗口统计（毫秒）。
+ * 该延时覆盖 send_queue_ 排队 + 发送节流(pacing)等待，是本端 pacer 延时的近似。
+ */
+struct SendLatencyWindow {
+    double avg_ms = 0.0;
+    double max_ms = 0.0;
+    size_t samples = 0;   // 有效帧数；0 表示暂无可用打点（需回退到队列占用率）
+};
+
+/**
  * 端到端延时跟踪器
  * 
  * 在视频处理流水线的每个阶段记录时间戳，计算各阶段耗时：
@@ -104,6 +114,10 @@ public:
 
     // 获取当前累计统计
     LatencyStats get_stats() const;
+
+    // 只读：最近 max_count 帧的 ENCODE→SEND 延时窗口（覆盖 send_queue 排队 + pacing 等待）。
+    // 与 get_stats() 的全历史平均不同，这里只看最近若干帧，便于弱网判定快速响应。
+    SendLatencyWindow get_recent_send_latency(size_t max_count = 30) const;
     
     // 重置统计
     void reset();

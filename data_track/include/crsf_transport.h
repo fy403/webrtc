@@ -1,12 +1,14 @@
 #ifndef CRSF_TRANSPORT_H
 #define CRSF_TRANSPORT_H
 
-#include "serial_port.h"
+#include "serial_link.h"
 #include <string>
 #include <memory>
 #include <thread>
 #include <atomic>
 #include <mutex>
+#include <condition_variable>
+#include <chrono>
 #include <cstdint>
 #include <vector>
 #include <algorithm>
@@ -27,9 +29,15 @@ class CRSFTransport {
 public:
     /**
      * 构造函数
-     * @param port CRSF 串口设备路径（如 /dev/ttyUSB0）
+     * @param port 串口路径（如 /dev/ttyUSB0），或 ble / ble:MAC / ble:设备名
+     * @param bleMtu BLE 模式下期望的 ATT MTU（默认 256，26 字节 CRSF 帧一包发完）
+     * @param bleWriteIntervalMs BLE 模式下两次 GATT 写的最小间隔（毫秒）
+     * @param bleAuthCode BLE 自动发现时的授权码（设备名须包含，默认 XRTC）
+     * @param bleDeviceName BLE 自动发现时额外的设备名限定（可空）
      */
-    explicit CRSFTransport(const std::string& port);
+    explicit CRSFTransport(const std::string& port, int bleMtu = 256, int bleWriteIntervalMs = 10,
+                           const std::string& bleAuthCode = "XRTC",
+                           const std::string& bleDeviceName = "");
 
     ~CRSFTransport();
 
@@ -68,13 +76,27 @@ public:
      */
     bool isRunning() const;
 
+    /**
+     * 一帧控制数据已写入完毕，通知发送线程立即下发（仅 BLE 事件驱动模式生效）。
+     * 对齐 Android 端 BLE 关闭 20ms 周期发帧后的行为。
+     */
+    void frameReady();
+
 private:
     std::string port_;
-    std::unique_ptr<SerialPort> serial_;
+    std::unique_ptr<SerialLink> serial_;    // 有线串口或 BLE NUS 串口
     std::vector<uint16_t> channels_;    // 16 通道缓冲区，全部初始化为中位值
     std::mutex channels_mutex_;         // 保护 channels_ 的读写
     std::thread send_thread_;           // 发送线程
     std::atomic<bool> running_;         // 发送线程运行标志
+
+    // BLE 链路：控制帧到达即发送 + 200ms 心跳（对齐 App，固件 failsafe 为 1000ms）；
+    // 有线串口仍保持 20ms 周期发帧。
+    bool event_driven_ = false;
+    std::mutex wake_mutex_;
+    std::condition_variable wake_cv_;
+    bool frame_ready_ = false;
+    static constexpr int CRSF_HEARTBEAT_MS = 200;
 
     // ---------- 默认 PWM 映射参数 ----------
     // 已简化：协议层直接传输 1000~2000 raw PWM，使用硬编码常量替代可配参数
@@ -94,6 +116,7 @@ private:
 
     // 发送线程主循环
     void sendThreadFunc();
+    void sendThreadEventDriven();
 };
 
 #endif // CRSF_TRANSPORT_H

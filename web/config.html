@@ -239,6 +239,188 @@
             </div>
         </div>
 
+        <!-- AI Agent 配置 -->
+        <div class="config-section ai-config-section">
+            <div class="section-title">
+                <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" />
+                    <path d="M19 16l.7 1.9 1.9.7-1.9.7L19 21l-.7-1.7-1.9-.7 1.9-.7L19 16z" />
+                </svg>
+                AI Agent 配置
+                <span class="ai-section-tag">OpenAI 兼容协议</span>
+            </div>
+
+            <div class="ai-config-subtitle">连接与凭证</div>
+            <div class="config-grid">
+                <div class="form-group">
+                    <label class="form-label">启用 AI Agent</label>
+                    <label class="vis-toggle"><input type="checkbox" id="agentEnabled" checked> 在控制台启用 AI 入口</label>
+                    <div class="help-text">关闭后主页完全不加载 AI 运行时，原有遥控功能不受影响</div>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">模型名称</label>
+                    <input type="text" class="form-input" id="agentModel" placeholder="gpt-4o-mini">
+                    <div class="help-text">需支持 function calling / tools</div>
+                </div>
+            </div>
+            <div class="config-grid">
+                <div class="form-group">
+                    <label class="form-label">服务地址 (Base URL)</label>
+                    <input type="text" class="form-input" id="agentBaseURL" placeholder="https://api.openai.com/v1">
+                    <div class="help-text">标准 Responses API：运行时请求 {Base URL}/responses；媒体附件经 {Base URL}/files 上传</div>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">同源代理地址（可选）</label>
+                    <input type="text" class="form-input" id="agentProxyUrl" placeholder="/api/ai（留空则直连）">
+                    <div class="help-text">填写后优先走代理，可规避 CORS 并避免浏览器携带密钥</div>
+                </div>
+            </div>
+            <div class="config-grid">
+                <div class="form-group">
+                    <label class="form-label">API Key</label>
+                    <div class="ai-inline-row">
+                        <input type="password" class="form-input" id="agentApiKey" placeholder="sk-...（留空则由代理注入）"
+                               autocomplete="off" spellcheck="false">
+                        <button class="btn btn-secondary ai-inline-btn" type="button" id="agentKeyToggle"
+                                onclick="toggleAgentKeyVisibility()">显示</button>
+                    </div>
+                    <div class="help-text">保存在浏览器本地，不写入日志，也不随「复制配置」导出</div>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">连接测试</label>
+                    <div class="ai-inline-row">
+                        <button class="btn btn-secondary ai-inline-btn" type="button"
+                                onclick="testAgentConnection()">测试连接</button>
+                        <span class="ai-probe-badge" id="agentProbeBadge">未测试</span>
+                    </div>
+                    <div class="help-text">测试只读取表单值、不保存；成功后请点「保存并应用」，首页图标即自动同步</div>
+                </div>
+            </div>
+
+            <div class="ai-config-subtitle">行为与生成</div>
+            <div class="form-group">
+                <div class="ai-label-row">
+                    <label class="form-label">系统提示词（Instructions）</label>
+                    <button class="btn btn-secondary ai-inline-btn" type="button"
+                            onclick="resetAgentSystemPrompt()">恢复默认</button>
+                </div>
+                <textarea class="form-input form-textarea" id="agentSystemPrompt" rows="12"
+                          placeholder="描述助手角色、设备能力与行为准则"></textarea>
+                <div class="help-text">默认提示词基于本项目的三条链路与 RCProtocolV2 编写，可自由修改</div>
+            </div>
+            <div class="config-grid">
+                <div class="form-group">
+                    <label class="form-label">Temperature</label>
+                    <input type="number" class="form-input" id="agentTemperature" min="0" max="2" step="0.1">
+                </div>
+                <div class="form-group">
+                    <label class="form-label">最大工具轮次 (maxTurns)</label>
+                    <input type="number" class="form-input" id="agentMaxTurns" min="1" max="30" step="1">
+                </div>
+                <div class="form-group">
+                    <label class="form-label">最大输出 Token</label>
+                    <input type="number" class="form-input" id="agentMaxTokens" min="1" max="32768" step="1">
+                </div>
+                <div class="form-group">
+                    <label class="form-label">上下文窗口上限 (tokens)</label>
+                    <input type="number" class="form-input" id="agentContextWindow" min="1000" max="10000000" step="1000">
+                    <div class="help-text">用于对话框的用量管理圆圈，按所用模型实际上下文长度填写</div>
+                </div>
+            </div>
+            <div class="config-grid">
+                <div class="form-group">
+                    <label class="form-label">流式输出</label>
+                    <label class="vis-toggle"><input type="checkbox" id="agentStream" checked> 逐字显示回复</label>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">探活路径</label>
+                    <input type="text" class="form-input" id="agentProbePath" placeholder="/models">
+                    <div class="help-text">留空则跳过探活请求、配置完整即显示已连接；首页加载与配置保存后自动同步状态（事件驱动，不做定时轮询）</div>
+                </div>
+            </div>
+
+            <div class="ai-config-subtitle">工具与媒体</div>
+            <div class="form-group">
+                <label class="form-label">启用的函数工具</label>
+                <div class="ai-tools-grid">
+                    <label class="vis-toggle"><input type="checkbox" id="agentTool_get_audio_clip" checked> 录制音频 (16bit WAV)</label>
+                    <label class="vis-toggle"><input type="checkbox" id="agentTool_transcribe_audio" checked> 转写已有音频为文字（服务端 ASR）</label>
+                    <label class="vis-toggle"><input type="checkbox" id="agentTool_get_video_screenshot" checked> 抓取视频截图</label>
+                    <label class="vis-toggle"><input type="checkbox" id="agentTool_write_control_command" checked> 写入控制命令（方向 / 时长）</label>
+                    <label class="vis-toggle"><input type="checkbox" id="agentTool_set_video_config" checked> 调整视频参数 / 切换视角（camera_switch）</label>
+                    <label class="vis-toggle"><input type="checkbox" id="agentTool_write_shell_command" checked> 写入 Shell 命令（仅原厂故障排查）</label>
+                </div>
+                <div class="help-text">在 ai_tools.js 注册的新工具会出现在运行时，可在此按需开关；模型需要工具时直接调用、不再询问确认，唯一例外是 Shell 高危操作逐条确认；控制命令复用键盘控制逻辑，按方向/时长执行</div>
+            </div>
+            <div class="config-grid">
+                <div class="form-group">
+                    <label class="form-label">最大录制秒数</label>
+                    <input type="number" class="form-input" id="agentMaxRecordSeconds" min="1" max="120" step="1">
+                </div>
+                <div class="form-group">
+                    <label class="form-label">截图最长边 (px)</label>
+                    <input type="number" class="form-input" id="agentScreenshotMaxEdge" min="320" max="4096" step="1">
+                </div>
+                <div class="form-group">
+                    <label class="form-label">截图 JPEG 质量</label>
+                    <input type="number" class="form-input" id="agentScreenshotQuality" min="0.1" max="1" step="0.05">
+                </div>
+            </div>
+            <div class="config-grid">
+                <div class="form-group">
+                    <label class="form-label">前后通道索引 (1~16)</label>
+                    <input type="number" class="form-input" id="agentControlForwardBackwardChannel" min="1" max="16" step="1">
+                    <div class="help-text">默认 1（ch1），正向前进、反向后退；需与左右通道不同</div>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">左右通道索引 (1~16)</label>
+                    <input type="number" class="form-input" id="agentControlLeftRightChannel" min="1" max="16" step="1">
+                    <div class="help-text">默认 2（ch2），用于斜向移动的左右分量；复用该通道现有键位与曲线</div>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">最大控制持续时间 (s)</label>
+                    <input type="number" class="form-input" id="agentControlMaxDurationSeconds" min="0.5" max="10" step="0.5">
+                    <div class="help-text">write_control_command 单次移动时长上限，默认 1s；超出的时长会被截断，到时松键回中</div>
+                </div>
+            </div>
+            <div class="config-grid">
+                <div class="form-group">
+                    <label class="form-label">音频压缩</label>
+                    <div class="help-text">音频固定为 16bit PCM WAV；截图固定作为视觉输入回传模型，均无需配置</div>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">命令授权</label>
+                    <div class="help-text">控制命令、视角切换与视频参数直接执行；只有 Shell 命令用于原厂故障排查并强制逐条二次确认，无需配置</div>
+                </div>
+            </div>
+
+            <div class="ai-config-subtitle">语音识别</div>
+            <div class="config-grid">
+                <div class="form-group">
+                    <label class="form-label">转写接口</label>
+                    <div class="help-text">POST {Base URL}/v1/tools/asr，使用上方 Base URL 与 API Key；语种由服务自动识别，无需配置</div>
+                </div>
+            </div>
+
+            <div class="ai-config-subtitle">安全与运行时</div>
+            <div class="config-grid">
+                <div class="form-group">
+                    <label class="form-label">Agent 库 CDN 基址</label>
+                    <input type="text" class="form-input" id="agentLibBaseUrl" placeholder="https://esm.sh">
+                    <div class="help-text">可改为本地 vendor 目录（如 ./vendor/esm）以离线使用</div>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">内网访问</label>
+                    <label class="vis-toggle"><input type="checkbox" id="agentAllowPrivateNetwork"> 允许访问内网 / 私网地址</label>
+                    <div class="help-text">默认拒绝 10.* / 192.168.* / 127.* 等地址，自建局域网模型服务时才需开启</div>
+                </div>
+            </div>
+            <div class="ai-security-note">
+                安全说明：浏览器直连第三方服务会把 API Key 暴露给页面脚本，并依赖对方允许 CORS。
+                公网部署建议使用同源代理 + 服务端密钥；导出的配置 JSON 不包含 API Key。
+            </div>
+        </div>
+
         <!-- 主题颜色配置 -->
         <div class="config-section">
             <div class="section-title">
@@ -339,6 +521,10 @@
                 <div class="vis-group">
                     <div class="vis-group-title">底部</div>
                     <label class="vis-toggle"><input type="checkbox" id="visStatusBar" checked> 底部状态栏</label>
+                </div>
+                <div class="vis-group">
+                    <div class="vis-group-title">右侧</div>
+                    <label class="vis-toggle"><input type="checkbox" id="visAiAgent" checked> AI Agent 图标</label>
                 </div>
 
             </div>
@@ -837,6 +1023,10 @@
             document.getElementById('visThrottleGauge').checked = vis.throttleGauge !== false;
             document.getElementById('visSystemStatus').checked = vis.systemStatus !== false;
             document.getElementById('visStatusBar').checked = vis.statusBar !== false;
+            document.getElementById('visAiAgent').checked = vis.aiAgent !== false;
+
+            // AI Agent 配置
+            loadAgentConfigToForm();
         }
 
         // 应用预设主题
@@ -920,9 +1110,193 @@
                 speedGauge: document.getElementById('visSpeedGauge').checked,
                 throttleGauge: document.getElementById('visThrottleGauge').checked,
                 systemStatus: document.getElementById('visSystemStatus').checked,
-                statusBar: document.getElementById('visStatusBar').checked
+                statusBar: document.getElementById('visStatusBar').checked,
+                aiAgent: document.getElementById('visAiAgent').checked
             };
         }
+
+        // ==================== AI Agent 配置表单 ====================
+        const AI_TOOL_IDS = [
+            'get_audio_clip', 'transcribe_audio', 'get_video_screenshot',
+            'write_control_command', 'set_video_config', 'write_shell_command'
+        ];
+
+        function aiById(id) {
+            return document.getElementById(id);
+        }
+
+        function aiSetValue(id, value) {
+            const el = aiById(id);
+            if (el) el.value = (value === undefined || value === null) ? '' : String(value);
+        }
+
+        function aiSetChecked(id, value, defaultTrue) {
+            const el = aiById(id);
+            if (el) el.checked = (value === undefined || value === null) ? !!defaultTrue : !!value;
+        }
+
+        // 从 ConfigManager 读取并回填 AI 配置表单
+        function loadAgentConfigToForm() {
+            const cfg = ConfigManager.getAgentConfig();
+            aiSetChecked('agentEnabled', cfg.enabled, true);
+            aiSetValue('agentBaseURL', cfg.baseURL);
+            aiSetValue('agentApiKey', cfg.apiKey);
+            aiSetValue('agentModel', cfg.model);
+            aiSetValue('agentProxyUrl', cfg.proxyUrl);
+            aiSetValue('agentLibBaseUrl', cfg.libBaseUrl);
+            aiSetValue('agentProbePath', cfg.probePath);
+            aiSetChecked('agentStream', cfg.stream, true);
+            aiSetValue('agentSystemPrompt', cfg.systemPrompt);
+            aiSetValue('agentTemperature', cfg.temperature);
+            aiSetValue('agentMaxTurns', cfg.maxTurns);
+            aiSetValue('agentMaxTokens', cfg.maxTokens);
+            aiSetValue('agentContextWindow', cfg.contextWindow);
+
+            const tools = cfg.tools || {};
+            AI_TOOL_IDS.forEach(name => aiSetChecked('agentTool_' + name, tools[name], true));
+
+            const media = cfg.media || {};
+            aiSetValue('agentMaxRecordSeconds', media.maxRecordSeconds);
+            aiSetValue('agentScreenshotMaxEdge', media.screenshotMaxEdge);
+            aiSetValue('agentScreenshotQuality', media.screenshotQuality);
+
+            const control = cfg.control || {};
+            aiSetValue('agentControlForwardBackwardChannel', control.forwardBackwardChannel);
+            aiSetValue('agentControlLeftRightChannel', control.leftRightChannel);
+            aiSetValue('agentControlMaxDurationSeconds', control.maxDurationSeconds);
+
+            const security = cfg.security || {};
+            aiSetChecked('agentAllowPrivateNetwork', security.allowPrivateNetwork, false);
+
+            const keyInput = aiById('agentApiKey');
+            if (keyInput) keyInput.type = 'password';
+            const toggleBtn = aiById('agentKeyToggle');
+            if (toggleBtn) toggleBtn.textContent = '显示';
+        }
+
+        // 密钥显隐（不写入日志、不参与导出）
+        function toggleAgentKeyVisibility() {
+            const input = aiById('agentApiKey');
+            const btn = aiById('agentKeyToggle');
+            if (!input) return;
+            const show = input.type === 'password';
+            input.type = show ? 'text' : 'password';
+            if (btn) btn.textContent = show ? '隐藏' : '显示';
+        }
+
+        function resetAgentSystemPrompt() {
+            aiSetValue('agentSystemPrompt', ConfigManager.defaultConfigTemplate.agent.systemPrompt);
+            showMessage('已恢复默认系统提示词（保存后生效）', 'success');
+        }
+
+        function aiReadChecked(id, fallback) {
+            const el = aiById(id);
+            return el ? !!el.checked : fallback;
+        }
+
+        function aiReadValue(id, fallback) {
+            const el = aiById(id);
+            return el ? el.value.trim() : fallback;
+        }
+
+        function aiReadNumber(id, min, max, fallback) {
+            const el = aiById(id);
+            const raw = el ? el.value : fallback;
+            if (window.AISecurity) return window.AISecurity.clampNumber(raw, min, max, fallback);
+            const n = Number(raw);
+            return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+        }
+
+        // 收集 AI 配置为与 defaultConfigTemplate.agent 同构的对象
+        function collectAgentConfig() {
+            const tools = {};
+            AI_TOOL_IDS.forEach(name => {
+                tools[name] = aiReadChecked('agentTool_' + name, true);
+            });
+            const keyInput = aiById('agentApiKey');
+            const promptInput = aiById('agentSystemPrompt');
+            return {
+                enabled: aiReadChecked('agentEnabled', true),
+                baseURL: aiReadValue('agentBaseURL', ''),
+                apiKey: keyInput ? keyInput.value : '',
+                model: aiReadValue('agentModel', 'gpt-4o-mini') || 'gpt-4o-mini',
+                proxyUrl: aiReadValue('agentProxyUrl', ''),
+                libBaseUrl: aiReadValue('agentLibBaseUrl', 'https://esm.sh') || 'https://esm.sh',
+                probePath: aiReadValue('agentProbePath', '/models'),
+                stream: aiReadChecked('agentStream', true),
+                systemPrompt: promptInput ? promptInput.value : '',
+                temperature: aiReadNumber('agentTemperature', 0, 2, 0.3),
+                maxTurns: Math.round(aiReadNumber('agentMaxTurns', 1, 30, 10)),
+                maxTokens: Math.round(aiReadNumber('agentMaxTokens', 1, 32768, 2048)),
+                contextWindow: Math.round(aiReadNumber('agentContextWindow', 1000, 10000000, 960000)),
+                tools: tools,
+                media: {
+                    maxRecordSeconds: Math.round(aiReadNumber('agentMaxRecordSeconds', 1, 120, 30)),
+                    screenshotMaxEdge: Math.round(aiReadNumber('agentScreenshotMaxEdge', 320, 4096, 1280)),
+                    screenshotQuality: aiReadNumber('agentScreenshotQuality', 0.1, 1, 0.8),
+                    // 截图视觉输入固定开启，不提供选择
+                    attachScreenshotToModel: true
+                },
+                control: {
+                    forwardBackwardChannel: Math.round(aiReadNumber('agentControlForwardBackwardChannel', 1, 16, 1)),
+                    leftRightChannel: Math.round(aiReadNumber('agentControlLeftRightChannel', 1, 16, 2)),
+                    maxDurationSeconds: aiReadNumber('agentControlMaxDurationSeconds', 0.5, 10, 1)
+                },
+                security: {
+                    allowPrivateNetwork: aiReadChecked('agentAllowPrivateNetwork', false)
+                }
+            };
+        }
+
+        // 仅做只读探活：不保存配置、不加载 Agent SDK、不发起对话
+        async function testAgentConnection() {
+            const badge = aiById('agentProbeBadge');
+            const setBadge = (text, cls) => {
+                if (!badge) return;
+                badge.textContent = text;
+                badge.className = 'ai-probe-badge ' + (cls || '');
+            };
+
+            const cfg = collectAgentConfig();
+            const endpoint = String(cfg.proxyUrl || cfg.baseURL || '').trim();
+            if (window.AISecurity) {
+                const check = window.AISecurity.validateEndpoint(endpoint, cfg.security.allowPrivateNetwork);
+                if (!check.ok) {
+                    setBadge(check.reason, 'is-error');
+                    return;
+                }
+            }
+            if (!endpoint) {
+                setBadge('未填写服务地址', 'is-error');
+                return;
+            }
+
+            const base = endpoint.replace(/\/+$/, '');
+            const probe = cfg.probePath ? (cfg.probePath.startsWith('/') ? cfg.probePath : '/' + cfg.probePath) : '';
+            const url = base + probe;
+            setBadge('测试中…', 'is-busy');
+
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 8000);
+            try {
+                const headers = {};
+                if (cfg.apiKey) headers['Authorization'] = 'Bearer ' + cfg.apiKey;
+                const res = await fetch(url, { method: 'GET', headers: headers, signal: controller.signal });
+                if (res.ok) {
+                    setBadge('连接正常 · HTTP ' + res.status + ' · 保存后同步首页', 'is-ok');
+                    showMessage('AI 服务连接正常。请点击「保存并应用」，首页图标会自动同步', 'success');
+                } else if (res.status === 401 || res.status === 403) {
+                    setBadge('鉴权失败 · HTTP ' + res.status, 'is-error');
+                } else {
+                    setBadge('服务返回 HTTP ' + res.status, 'is-warn');
+                }
+            } catch (e) {
+                setBadge(e && e.name === 'AbortError' ? '测试超时（8s）' : '连接失败（网络或 CORS）', 'is-error');
+            } finally {
+                clearTimeout(timer);
+            }
+        }
+        // ==================== AI Agent 配置表单 END ====================
 
         // 颜色输入同步
         document.getElementById('themePrimaryColor').addEventListener('input', function() {
@@ -1257,6 +1631,7 @@
                 ConfigManager.updateCmdConfig(cmdConfig);
                 ConfigManager.updateTheme(themeColors);
                 ConfigManager.updateUIVisibility(collectUIVisibility());
+                ConfigManager.updateAgentConfig(collectAgentConfig());
 
                 // 保存音频设备偏好
                 saveDevicePreferences();
@@ -1314,6 +1689,7 @@
                 ConfigManager.updateDataConfig(dataConfig);
                 ConfigManager.updateCmdConfig(cmdConfig);
                 ConfigManager.updateUIVisibility(collectUIVisibility());
+                ConfigManager.updateAgentConfig(collectAgentConfig());
 
                 // 保存音频设备偏好
                 saveDevicePreferences();

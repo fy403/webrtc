@@ -26,12 +26,8 @@ RCClient::RCClient(const RCClientConfig &config)
     // 启动系统资源监控线程
     system_monitor_.startMonitoring();
 
-    // 如果配置中指定了4G模块参数，则初始化4G模块
-    if (config.has4gConfig()) {
-        if (!system_monitor_.open_4g(config.system_monitor_gsm_port, config.system_monitor_gsm_baudrate)) {
-            std::cerr << "Warning: Failed to initialize 4G module, continuing without 4G support" << std::endl;
-        }
-    }
+    // 网络信号强度由 SystemMonitor 内的 SignalMonitor 后台线程异步采集，
+    // 不再打开任何 4G 模块串口 / 下发 AT 指令。
 
     // 如果配置中指定了GPS模块参数，则初始化GPS模块
     if (config.hasGpsConfig()) {
@@ -151,7 +147,8 @@ void RCClient::sendSystemStatus() {
     double mem_total_mb = 0.0, mem_used_mb = 0.0, mem_free_mb = 0.0, mem_usage = 0.0;
     system_monitor_.getNetworkStats(rx_speed, tx_speed);
     system_monitor_.getMemoryInfo(mem_total_mb, mem_used_mb, mem_free_mb, mem_usage);
-    std::cout << "[SystemStatus] 网络监控: RX=" << rx_speed << " Mbps, TX=" << tx_speed << " Mbps" << std::endl;
+    std::cout << "[SystemStatus] 网络监控: RX=" << (rx_speed / 1000000.0)
+              << " Mbps, TX=" << (tx_speed / 1000000.0) << " Mbps" << std::endl;
     std::cout << "[SystemStatus] 内存监控: 总量=" << mem_total_mb << " MB, 使用=" << mem_used_mb << " MB, 利用率=" << 
         mem_usage << "%" << std::endl;
 
@@ -161,14 +158,11 @@ void RCClient::sendSystemStatus() {
     std::cout << "[SystemStatus] CPU监控: 总利用率=" << cpu_info.total_usage << "%, 核心数=" << cpu_info.core_count <<
             std::endl;
 
-    // 获取4G模块信息
-    std::string signal = "N/A", simStatus = "N/A", network = "N/A", moduleInfo = "N/A";
-    if (system_monitor_.is4gInitialized()) {
-        system_monitor_.getGsmInfo(signal, simStatus, network, moduleInfo);
-        std::cout << "[SystemStatus] 4G模块: 信号=" << signal << ", SIM=" << simStatus << ", 网络=" << network << std::endl;
-    } else {
-        std::cout << "[SystemStatus] 4G模块: 未初始化" << std::endl;
-    }
+    // 获取网络信号强度：SignalMonitor 后台线程已异步采集完成，这里只读缓存，不访问任何硬件
+    std::string signal_type = "none";
+    int signal_dbm = SignalMonitor::INVALID_DBM;
+    system_monitor_.getSignalInfo(signal_type, signal_dbm);
+    std::cout << "[SystemStatus] 网络信号: type=" << signal_type << ", dbm=" << signal_dbm << std::endl;
 
     // 获取GPS NMEA数据
     std::string gps_time;
@@ -193,12 +187,18 @@ void RCClient::sendSystemStatus() {
     // 构建状态数据
     std::map<std::string, std::string> statusData;
 
+    // ⚠️ 必须带 type="system_status"：接收端 ReceiverControlManager.handleTelemetryMessage()
+    // 会以 type 过滤，缺少该字段的消息会被整体丢弃（表现就是顶部状态栏永远是 "--"）。
+    // 与 Android 发送端 SignalControlManager.sendSystemStatus() 的协议保持一致。
+    statusData["type"] = "system_status";
+
     // 连接信息
     statusData["connection_count"] = std::to_string(getDataChannelCount());
 
-    // 网络信息
-    statusData["rx_speed"] = std::to_string(static_cast<uint16_t>(rx_speed * 100));
-    statusData["tx_speed"] = std::to_string(static_cast<uint16_t>(tx_speed * 100));
+    // 网络信息：单位 bit/s，与 Android 发送端 rx_speed/tx_speed 一致（网页按 /1000 显示 Kbps）。
+    // 旧实现用 uint16_t(rx_speed * 100)，KB/s 单位错误且超过 65535 会回绕成很小的数。
+    statusData["rx_speed"] = std::to_string(static_cast<uint64_t>(rx_speed > 0 ? rx_speed : 0));
+    statusData["tx_speed"] = std::to_string(static_cast<uint64_t>(tx_speed > 0 ? tx_speed : 0));
 
     // CPU信息
     statusData["cpu_usage"] = std::to_string(static_cast<uint16_t>(cpu_info.total_usage * 100));
@@ -224,11 +224,15 @@ void RCClient::sendSystemStatus() {
     statusData["mem_used_mb"] = std::to_string(static_cast<uint32_t>(mem_used_mb));
     statusData["mem_free_mb"] = std::to_string(static_cast<uint32_t>(mem_free_mb));
 
-    // 4G模块信息
-    statusData["4g_signal"] = signal;
-    statusData["sim_status"] = simStatus;
-    statusData["network"] = network;
-    statusData["module_info"] = moduleInfo;
+    // 网络信号强度：字段与 Android 发送端 SignalControlManager.sendSystemStatus() 完全一致
+    statusData["signal_type"] = signal_type;
+    statusData["signal_dbm"] = std::to_string(signal_dbm);
+
+    // 旧 4G 串口元数据已停用（不再读取 AT+CSQ），保留字段以兼容既有消费者
+    statusData["4g_signal"] = "N/A";
+    statusData["sim_status"] = "N/A";
+    statusData["network"] = "N/A";
+    statusData["module_info"] = "N/A";
 
     // GPS信息
     statusData["gps_time"] = gps_time;

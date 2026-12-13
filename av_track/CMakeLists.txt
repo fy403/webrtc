@@ -59,6 +59,8 @@ add_executable(webrtc_publisher
         src/safe_queue.cpp
         src/config_parser.cpp
         src/latency_tracker.cpp
+        src/adaptive_quality_controller.cpp
+        src/network_quality.cpp
 )
 
 # Include directories

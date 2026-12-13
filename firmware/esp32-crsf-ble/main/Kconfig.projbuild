@@ -1,0 +1,278 @@
+# ---------------------------------------------------------------------------
+# XRTC CRSF BLE firmware options (idf.py menuconfig -> "XRTC CRSF BLE")
+#
+# IMPORTANT: keep this file ASCII-only! ESP-IDF v4.4 tools read the generated
+#            sdkconfig with the system codec (GBK on Chinese Windows) and will
+#            fail on any non-ASCII byte. Chinese descriptions live in README.md.
+# ---------------------------------------------------------------------------
+
+menu "XRTC CRSF BLE"
+
+    menu "CRSF protocol"
+        config XRTC_CRSF_VALUE_MIN
+            int "Raw channel value mapped to minimum pulse width"
+            default 172
+            range 0 2047
+            help
+                Matches Java CrsfEncoder: 172 == 1000us.
+
+        config XRTC_CRSF_VALUE_MAX
+            int "Raw channel value mapped to maximum pulse width"
+            default 1811
+            range 1 2047
+            help
+                Matches Java CrsfEncoder: 1811 == 2000us.
+
+        config XRTC_CRSF_FRAME_TIMEOUT_MS
+            int "Frame timeout in ms (failsafe trigger)"
+            default 1000
+            range 0 600000
+            help
+                If no valid CRSF frame arrives within this period, PWM outputs
+                fall back to the neutral pulse and all GPIO enables go off.
+                Set 0 to disable failsafe detection (not recommended).
+    endmenu
+
+    menu "CRSF UART mirror (local output)"
+        config XRTC_UART_CRSF_MIRROR
+            bool "Mirror valid CRSF frames to UART TX"
+            default y
+            help
+                After a complete and CRC-correct RC_CHANNELS frame is parsed,
+                write the full 26-byte frame to a local UART. This does not
+                change the BLE NUS protocol, status line or failsafe behavior.
+
+        config XRTC_UART_CRSF_TX_GPIO
+            int "UART mirror TX GPIO"
+            depends on XRTC_UART_CRSF_MIRROR
+            default 43
+            range 0 48
+            help
+                GPIO43 is the U0TXD pin on ESP32-S3-DevKitC-1 (J3-02).
+                UART1 is used through the GPIO matrix, so UART0 can stay free.
+
+        config XRTC_UART_CRSF_RX_GPIO
+            int "UART mirror RX GPIO (reserved, not parsed)"
+            depends on XRTC_UART_CRSF_MIRROR
+            default 44
+            range 0 48
+            help
+                GPIO44 is the U0RXD pin on ESP32-S3-DevKitC-1 (J3-03).
+                It is configured but currently unused: the mirror is TX-only.
+
+        config XRTC_UART_CRSF_BAUD
+            int "UART mirror baud rate"
+            depends on XRTC_UART_CRSF_MIRROR
+            default 420000
+            range 1200 3000000
+            help
+                CRSF uses 420000 baud, 8N1 by default.
+
+        config XRTC_UART_CRSF_INVERT_TX
+            bool "Invert UART mirror TX signal"
+            depends on XRTC_UART_CRSF_MIRROR
+            default n
+            help
+                Enable when the downstream CRSF device expects an inverted
+                serial signal. Keep disabled when sniffing with a normal
+                USB-UART adapter.
+
+    endmenu
+
+    menu "PWM servo output (CH1-CH8)"
+        config XRTC_PWM_FREQ_HZ
+            int "PWM frequency (Hz)"
+            default 50
+            range 1 2000
+            help
+                Standard servos use 50Hz (20ms period).
+
+        config XRTC_PWM_MIN_US
+            int "Minimum pulse width (us)"
+            default 1000
+            range 100 3000
+
+        config XRTC_PWM_MAX_US
+            int "Maximum pulse width (us)"
+            default 2000
+            range 200 3000
+
+        config XRTC_PWM_NEUTRAL_US
+            int "Failsafe neutral pulse width (us)"
+            default 1500
+            range 100 3000
+
+        config XRTC_PWM_DUTY_RES_BITS
+            int "LEDC duty resolution (bits)"
+            default 13
+            range 8 14
+            help
+                13bit @ 50Hz gives about 2.44us per duty step.
+
+        config XRTC_PWM_TIMER_INDEX
+            int "LEDC timer index"
+            default 0
+            range 0 3
+
+        config XRTC_PWM_CH1_GPIO
+            int "CH1 PWM output GPIO"
+            default 4
+            range -1 48
+        config XRTC_PWM_CH2_GPIO
+            int "CH2 PWM output GPIO"
+            default 5
+            range -1 48
+        config XRTC_PWM_CH3_GPIO
+            int "CH3 PWM output GPIO"
+            default 6
+            range -1 48
+        config XRTC_PWM_CH4_GPIO
+            int "CH4 PWM output GPIO"
+            default 7
+            range -1 48
+        config XRTC_PWM_CH5_GPIO
+            int "CH5 PWM output GPIO"
+            default 15
+            range -1 48
+        config XRTC_PWM_CH6_GPIO
+            int "CH6 PWM output GPIO"
+            default 16
+            range -1 48
+        config XRTC_PWM_CH7_GPIO
+            int "CH7 PWM output GPIO"
+            default 17
+            range -1 48
+        config XRTC_PWM_CH8_GPIO
+            int "CH8 PWM output GPIO"
+            default 18
+            range -1 48
+    endmenu
+
+    menu "PWM output CH9-CH16 (MCPWM)"
+        help
+            CH9-CH16 are PWM outputs with the same frequency and pulse-width mapping
+            as CH1-CH8. ESP32-S3 LEDC has only 8 channels, so these 8 use MCPWM
+            generators. Config names keep the historic GPIO_OUT prefix for
+            compatibility with existing sdkconfig files.
+
+        config XRTC_GPIO_OUT1_GPIO
+            int "PWM CH9 pin"
+            default 8
+            range -1 48
+        config XRTC_GPIO_OUT2_GPIO
+            int "PWM CH10 pin"
+            default 9
+            range -1 48
+        config XRTC_GPIO_OUT3_GPIO
+            int "PWM CH11 pin"
+            default 10
+            range -1 48
+        config XRTC_GPIO_OUT4_GPIO
+            int "PWM CH12 pin"
+            default 11
+            range -1 48
+        config XRTC_GPIO_OUT5_GPIO
+            int "PWM CH13 pin"
+            default 12
+            range -1 48
+        config XRTC_GPIO_OUT6_GPIO
+            int "PWM CH14 pin"
+            default 13
+            range -1 48
+        config XRTC_GPIO_OUT7_GPIO
+            int "PWM CH15 pin"
+            default 14
+            range -1 48
+        config XRTC_GPIO_OUT8_GPIO
+            int "PWM CH16 pin"
+            default 21
+            range -1 48
+    endmenu
+
+    menu "BLE serial port (NUS)"
+        config XRTC_BLE_DEVICE_NAME
+            string "BLE advertising device name"
+            default "XRTC-CRSF"
+            help
+                Name shown by the Android BLE scanner.
+
+        config XRTC_BLE_ADV_INTERVAL_MS
+            int "Advertising interval (ms)"
+            default 100
+            range 20 10000
+
+        config XRTC_BLE_PREFERRED_MTU
+            int "Preferred MTU (bytes)"
+            default 256
+            range 23 517
+
+        config XRTC_BLE_NOTIFY_INTERVAL_MS
+            int "Status notify interval (ms), 0=disabled"
+            default 1000
+            range 0 600000
+            help
+                Periodically notifies one status line over the NUS TX
+                characteristic back to the phone.
+
+        config XRTC_BLE_RX_BUFFER_SIZE
+            int "BLE RX stream buffer size (bytes)"
+            default 2048
+            range 256 16384
+    endmenu
+
+    menu "Tasks and logging"
+        config XRTC_CRSF_TASK_STACK
+            int "CRSF task stack size (bytes)"
+            default 4096
+            range 2048 16384
+
+        config XRTC_CRSF_TASK_PRIO
+            int "CRSF task priority"
+            default 5
+            range 1 25
+
+        config XRTC_WATCHDOG_CHECK_MS
+            int "Failsafe check period (ms)"
+            default 20
+            range 10 10000
+            help
+                The same watchdog tick drives the UART CRSF output: 20ms gives
+                a fixed 50Hz frame rate. On timeout the tick centers the UART
+                cached frame after entering failsafe.
+
+        config XRTC_STATUS_LOG_INTERVAL_MS
+            int "Console status log period (ms), 0=disabled"
+            default 0
+            range 0 600000
+    endmenu
+
+    menu "Status LED (blink on signal received)"
+        config XRTC_STATUS_LED_GPIO
+            int "Status LED GPIO (-1 to disable)"
+            default 48
+            range -1 48
+            help
+                WS2812 data pin that blinks each time a valid CRSF frame is
+                received. This board's onboard RGB LED is GPIO48 (note: the
+                v1.1 revision of DevKitC-1 wires it to GPIO38 instead). Set to
+                -1 to disable the LED entirely.
+
+        config XRTC_STATUS_LED_MIN_INTERVAL_MS
+            int "Min interval between blinks (ms, rate limit)"
+            default 200
+            range 20 60000
+            help
+                CRSF frames arrive at about 50Hz. Without a rate limit the LED
+                would stay solid on. A new blink is only started after this
+                many ms since the previous one, so continuous reception still
+                yields a visible, capped blink frequency.
+
+        config XRTC_STATUS_LED_PULSE_MS
+            int "LED on duration per blink (ms)"
+            default 50
+            range 1 1000
+            help
+                Must be smaller than XRTC_STATUS_LED_MIN_INTERVAL_MS.
+    endmenu
+
+endmenu

@@ -4,6 +4,7 @@
 #include "motor_controller_config.h"
 #include "rc_protocol_v2.h"
 #include <memory>
+#include <chrono>
 #include <cstdint>
 
 class CRSFTransport;
@@ -26,6 +27,8 @@ private:
     std::shared_ptr<CRSFTransport> transport_;
     uint16_t neutral_pwm_[16];            // 每个通道的中位值 (us)，来自配置
     uint16_t last_pwm_[16] = {};
+    // 高频路径调试输出的节流时间戳
+    std::chrono::steady_clock::time_point last_print_time_{};
 };
 
 #endif // CRSF_DRIVER_H

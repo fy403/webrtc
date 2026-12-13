@@ -467,3 +467,145 @@
     margin: 0;
     flex-shrink: 0;
 }
+
+/* ==================== AI Agent 配置 ====================
+   区块外观完全复用 .config-section（不加独立渐变背景 / 边框 / 彩条 / 阴影），
+   与「主题颜色配置」等既有区块保持一致；以下仅定义区块内部的表单细节。 */
+
+.ai-section-tag {
+    margin-left: 6px;
+    padding: 3px 10px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.6px;
+    color: #c9d2ff;
+    border: 1px solid rgba(99, 102, 241, 0.45);
+    border-radius: 999px;
+    background: rgba(99, 102, 241, 0.14);
+}
+
+.ai-config-subtitle {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 1.2px;
+    text-transform: uppercase;
+    color: #8b93b8;
+    margin: 26px 0 14px;
+    padding-left: 10px;
+    border-left: 2px solid #6366f1;
+}
+
+.form-textarea {
+    width: 100%;
+    min-height: 190px;
+    resize: vertical;
+    line-height: 1.6;
+    font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+    font-size: 12.5px;
+    tab-size: 2;
+}
+
+.ai-inline-row {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+}
+
+.ai-inline-row .form-input {
+    flex: 1;
+    min-width: 0;
+}
+
+.ai-inline-btn {
+    flex-shrink: 0;
+    padding: 9px 16px;
+    font-size: 13px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    transition: transform 0.2s, background 0.2s, box-shadow 0.2s;
+}
+
+.ai-inline-btn:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 4px 14px rgba(99, 102, 241, 0.25);
+}
+
+.ai-label-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+}
+
+.ai-label-row .form-label {
+    margin-bottom: 8px;
+}
+
+.ai-tools-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 6px 18px;
+    padding: 12px 14px;
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.025);
+}
+
+.ai-security-note {
+    margin-top: 22px;
+    padding: 12px 14px;
+    font-size: 12.5px;
+    line-height: 1.7;
+    color: #b8bdd6;
+    border: 1px solid rgba(245, 158, 11, 0.28);
+    border-radius: 8px;
+    background: rgba(245, 158, 11, 0.07);
+}
+
+.ai-probe-badge {
+    display: inline-flex;
+    align-items: center;
+    min-height: 34px;
+    padding: 6px 12px;
+    font-size: 12px;
+    line-height: 1.4;
+    border-radius: 6px;
+    color: #9ca3af;
+    border: 1px solid #3a3a4e;
+    background: #1e1e2e;
+    transition: all 0.25s;
+}
+
+.ai-probe-badge.is-busy {
+    color: #fbbf24;
+    border-color: rgba(245, 158, 11, 0.5);
+    background: rgba(245, 158, 11, 0.1);
+}
+
+.ai-probe-badge.is-ok {
+    color: #34d399;
+    border-color: rgba(16, 185, 129, 0.5);
+    background: rgba(16, 185, 129, 0.1);
+}
+
+.ai-probe-badge.is-warn {
+    color: #fbbf24;
+    border-color: rgba(245, 158, 11, 0.5);
+    background: rgba(245, 158, 11, 0.1);
+}
+
+.ai-probe-badge.is-error {
+    color: #fca5a5;
+    border-color: rgba(239, 68, 68, 0.5);
+    background: rgba(239, 68, 68, 0.1);
+}
+
+@media (max-width: 768px) {
+    .ai-inline-row {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .ai-inline-btn {
+        width: 100%;
+    }
+}

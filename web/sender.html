@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="utf-8">
+    <meta content="width=device-width, initial-scale=1" name="viewport">
+    <title>CAMERA SENDER DEBUG</title>
+    <link href="style.css" rel="stylesheet">
+    <link href="sender.css" rel="stylesheet">
+
+    <script src="config.js"></script>
+    <script src="rc_protocol_v2.js"></script>
+</head>
+
+<body>
+    <div class="sender-page">
+        <header class="sender-topbar">
+            <div class="sender-brand">
+                <span class="sender-title">CAMERA SENDER</span>
+                <span class="sender-subtitle">// WEBRTC DEBUG CONSOLE</span>
+            </div>
+            <div class="sender-actions">
+                <button class="btn" id="startCamBtn" title="启动摄像头采集">&#9654; CAMERA</button>
+                <button class="btn" id="stopCamBtn" title="停止摄像头采集">&#9632; STOP</button>
+                <button class="btn" id="reloadBtn" title="重新加载页面">&#8635; RELOAD</button>
+                <button class="btn" id="configBtn" title="打开配置（与 index.html 共用 config.html）">&#9881; CONFIG</button>
+            </div>
+        </header>
+
+        <div class="hint config-tip">
+            信令服务器 / ICE 配置来自 config.html：视频链路使用「视频连接配置」，控制链路使用「数据连接配置」；
+            配置里的“远程设备 ID”在本页作为<b>本端 ID</b>（对端 index.html 拨打的号码）。
+        </div>
+
+        <div class="sender-grid">
+            <!-- 左：摄像头采集 -->
+            <section class="card">
+                <div class="card-title">
+                    <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" class="card-title-icon">
+                        <rect height="16" rx="2" width="20" x="2" y="4" />
+                        <polygon points="10 8 16 12 10 16 10 8" />
+                    </svg>
+                    LOCAL CAMERA // 发送源
+                    <span class="card-title-badge" id="camState">STOPPED</span>
+                </div>
+
+                <div class="video-container">
+                    <video autoplay id="localVideo" muted playsinline></video>
+                    <div class="no-cam-hint" id="noCamHint">摄像头未启动</div>
+                </div>
+
+                <div class="camera-controls">
+                    <div class="field">
+                        <label>摄像头设备</label>
+                        <select class="config-select" id="camSelect"></select>
+                    </div>
+                    <div class="field">
+                        <label>采集分辨率</label>
+                        <select class="config-select" id="resSelect">
+                            <option value="640x480">640x480</option>
+                            <option value="1280x720">1280x720</option>
+                            <option value="1920x1080">1920x1080</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label>帧率 (FPS)</label>
+                        <select class="config-select" id="fpsSelect">
+                            <option value="15">15</option>
+                            <option value="30">30</option>
+                            <option value="60">60</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label>编码码率</label>
+                        <select class="config-select" id="bitrateSelect">
+                            <option value="1000000">1 Mbps</option>
+                            <option value="2000000">2 Mbps</option>
+                            <option value="4000000">4 Mbps</option>
+                            <option value="8000000">8 Mbps</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="stat-grid">
+                    <div class="stat-box">
+                        <div class="k">SEND FPS</div>
+                        <div class="v" id="statFps">--</div>
+                    </div>
+                    <div class="stat-box">
+                        <div class="k">SEND BITRATE</div>
+                        <div class="v" id="statBitrate">--</div>
+                    </div>
+                    <div class="stat-box">
+                        <div class="k">ENCODE SIZE</div>
+                        <div class="v" id="statRes">--</div>
+                    </div>
+                    <div class="stat-box">
+                        <div class="k">CODEC</div>
+                        <div class="v" id="statCodec">--</div>
+                    </div>
+                    <div class="stat-box">
+                        <div class="k">RTT</div>
+                        <div class="v" id="statRtt">--</div>
+                    </div>
+                    <div class="stat-box">
+                        <div class="k">LOST</div>
+                        <div class="v" id="statLost">--</div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 右：两条链路 -->
+            <section class="links-column">
+                <div class="card link-card video-link">
+                    <div class="card-title">
+                        <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" class="card-title-icon">
+                            <rect height="16" rx="2" width="20" x="2" y="4" />
+                            <polygon points="10 8 16 12 10 16 10 8" />
+                        </svg>
+                        VIDEO LINK // 发送视频
+                        <span class="card-title-badge conn-badge" id="videoConnBadge">DISCONNECTED</span>
+                    </div>
+                    <div class="connection-info">
+                        <div class="info-row">
+                            <span class="label">LOCAL ID:</span>
+                            <input class="input mono input-compact" id="videoLocalId" placeholder="cam_XXXXX">
+                        </div>
+                        <div class="info-row">
+                            <span class="label">STATUS:</span>
+                            <span class="status-text" id="videoStatus">NOT CONNECTED</span>
+                        </div>
+                        <div class="info-row connect-control">
+                            <span class="badge">REMOTE ID:</span>
+                            <input class="input mono input-compact" id="videoTargetId" placeholder="对端 ID（可留空，等待对端呼叫）">
+                            <button class="btn btn-compact" id="videoConnectBtn">CONNECT</button>
+                            <button class="btn btn-compact btn-disconnect" id="videoDisconnectBtn">STOP</button>
+                        </div>
+                        <div class="ice-info-section">
+                            <div class="ice-info-row">
+                                <span class="label">ICE:</span>
+                                <span class="value mono" id="videoIceStatus">--</span>
+                                <span class="ice-separator">|</span>
+                                <span class="label">TYPE:</span>
+                                <span class="value mono" id="videoConnType">--</span>
+                                <span class="ice-separator">|</span>
+                                <span class="label">RTT:</span>
+                                <span class="value mono" id="videoRttField">--</span>
+                            </div>
+                            <div class="ice-info-row">
+                                <span class="label">LOCAL:</span>
+                                <span class="value mono" id="videoLocalCandidate">--</span>
+                                <span class="ice-arrow">&rarr;</span>
+                                <span class="label">REMOTE:</span>
+                                <span class="value mono" id="videoRemoteCandidate">--</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="card link-card ctrl-link">
+                    <div class="card-title">
+                        <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" class="card-title-icon">
+                            <path d="M4 4h16v16H4z" />
+                            <path d="M8 8h8v8H8z" />
+                        </svg>
+                        CTRL LINK // 接收控制帧
+                        <span class="card-title-badge conn-badge" id="ctrlConnBadge">DISCONNECTED</span>
+                    </div>
+                    <div class="connection-info">
+                        <div class="info-row">
+                            <span class="label">LOCAL ID:</span>
+                            <input class="input mono input-compact" id="ctrlLocalId" placeholder="data_XXXXX">
+                        </div>
+                        <div class="info-row">
+                            <span class="label">STATUS:</span>
+                            <span class="status-text" id="ctrlStatus">NOT CONNECTED</span>
+                        </div>
+                        <div class="info-row connect-control">
+                            <span class="badge">REMOTE ID:</span>
+                            <input class="input mono input-compact" id="ctrlTargetId" placeholder="通常留空，由 index.html 主动连接">
+                            <button class="btn btn-compact" id="ctrlConnectBtn">CONNECT</button>
+                            <button class="btn btn-compact btn-disconnect" id="ctrlDisconnectBtn">STOP</button>
+                        </div>
+                        <div class="ice-info-section">
+                            <div class="ice-info-row">
+                                <span class="label">ICE:</span>
+                                <span class="value mono" id="ctrlIceStatus">--</span>
+                                <span class="ice-separator">|</span>
+                                <span class="label">TYPE:</span>
+                                <span class="value mono" id="ctrlConnType">--</span>
+                                <span class="ice-separator">|</span>
+                                <span class="label">RTT:</span>
+                                <span class="value mono" id="ctrlRttField">--</span>
+                            </div>
+                            <div class="ice-info-row">
+                                <span class="label">LOCAL:</span>
+                                <span class="value mono" id="ctrlLocalCandidate">--</span>
+                                <span class="ice-arrow">&rarr;</span>
+                                <span class="label">REMOTE:</span>
+                                <span class="value mono" id="ctrlRemoteCandidate">--</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+        </div>
+
+        <!-- 16 通道 -->
+        <section class="card">
+            <div class="card-title">
+                <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" class="card-title-icon">
+                    <line x1="4" x2="4" y1="12" y2="20" />
+                    <line x1="10" x2="10" y1="6" y2="20" />
+                    <line x1="16" x2="16" y1="10" y2="20" />
+                    <line x1="22" x2="22" y1="4" y2="20" />
+                </svg>
+                RC CHANNELS // 16CH RAW PWM
+                <span class="card-title-badge" id="ctrlRate">0 Hz</span>
+                <span class="card-title-badge" id="ctrlSeq">SEQ 0</span>
+                <span class="card-title-badge warn" id="ctrlLoss">LOSS 0</span>
+                <span class="card-title-badge" id="ctrlLast">--</span>
+            </div>
+            <div class="channels-container" id="channelsContainer"></div>
+        </section>
+
+        <!-- 模拟 GPS -->
+        <section class="card">
+            <div class="card-title">
+                <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" class="card-title-icon">
+                    <circle cx="12" cy="12" r="9" />
+                    <circle cx="12" cy="12" r="3" />
+                </svg>
+                GPS SIM // 模拟定位与轨迹
+                <span class="card-title-badge" id="gpsSimBadge">STOPPED</span>
+            </div>
+            <div class="hint config-tip">
+                坐标由本页按圆环轨迹本地算出（不是浏览器定位），用于联调接收端的地图 / 轨迹 / 卫星数。
+                报文与 Android 发送端的 <code>system_status</code> 字段一致。
+            </div>
+            <div class="camera-controls">
+                <div class="field">
+                    <label>中心纬度</label>
+                    <input class="input mono input-compact" id="gpsCenterLat" value="39.9042">
+                </div>
+                <div class="field">
+                    <label>中心经度</label>
+                    <input class="input mono input-compact" id="gpsCenterLon" value="116.4074">
+                </div>
+                <div class="field">
+                    <label>半径 (米)</label>
+                    <input class="input mono input-compact" id="gpsRadiusM" value="90">
+                </div>
+                <div class="field">
+                    <label>卫星数</label>
+                    <input class="input mono input-compact" id="gpsSatellites" value="12">
+                </div>
+                <div class="field">
+                    <label>发送间隔 (ms)</label>
+                    <input class="input mono input-compact" id="gpsPeriodMs" value="1000">
+                </div>
+                <div class="field">
+                    <label>速度 (km/h)</label>
+                    <input class="input mono input-compact" id="gpsSpeedKmh" value="36">
+                </div>
+            </div>
+            <div class="info-row connect-control">
+                <button class="btn btn-compact" id="gpsSimStartBtn">START GPS SIM</button>
+                <button class="btn btn-compact btn-disconnect" id="gpsSimStopBtn">STOP</button>
+                <span class="status-text" id="gpsSimStatus">等待数据通道打开…</span>
+            </div>
+        </section>
+
+        <!-- 日志 -->
+        <section class="card">
+            <div class="card-title">
+                <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" class="card-title-icon">
+                    <polyline points="4 7 9 12 14 7" />
+                    <line x1="9" x2="9" y1="12" y2="21" />
+                    <line x1="4" x2="20" y1="4" y2="4" />
+                </svg>
+                LOG
+            </div>
+            <div class="log-panel" id="logPanel"></div>
+        </section>
+    </div>
+
+    <script src="sender_rtc.js"></script>
+</body>
+
+</html>

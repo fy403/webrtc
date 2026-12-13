@@ -1,4 +1,6 @@
 #include "crsf_transport.h"
+#include "serial_port.h"
+#include "ble_serial_port.h"
 #include <iostream>
 #include <cstring>
 #include <chrono>
@@ -8,10 +10,35 @@
 #include <errno.h>
 #include <cmath>
 
-CRSFTransport::CRSFTransport(const std::string &port)
+CRSFTransport::CRSFTransport(const std::string &port, int bleMtu, int bleWriteIntervalMs,
+                             const std::string &bleAuthCode, const std::string &bleDeviceName)
     : port_(port)
-      , serial_(std::make_unique<SerialPort>(port))
       , running_(false) {
+    // usbDevice=ble（自动发现）/ ble:MAC / ble:设备名 时走 BLE NUS 串口，CRSF 协议层不变
+    if (port_ == "ble" || port_.rfind("ble:", 0) == 0) {
+        event_driven_ = true;   // 与 App 一致：BLE 下不按 20ms 周期发帧
+        std::string target;
+        if (port_ != "ble") {
+            target = port_.substr(port_.find(':') + 1);
+            if (target.rfind("//", 0) == 0) {
+                target.erase(0, 2);
+            }
+        }
+        BleSerialPort::Options options;
+        options.target = target;
+        options.auth_code = bleAuthCode;
+        options.device_name = bleDeviceName;
+        options.mtu = bleMtu;
+        options.write_interval_ms = bleWriteIntervalMs;
+        serial_ = std::make_unique<BleSerialPort>(std::move(options));
+        std::cout << "CRSF 链路: BLE NUS -> "
+                  << (target.empty() ? "自动发现(授权码 " + bleAuthCode + ")" : target)
+                  << std::endl;
+    } else {
+        serial_ = std::make_unique<SerialPort>(port_);
+        std::cout << "CRSF 链路: 有线串口 -> " << port_ << std::endl;
+    }
+
     // 初始化16通道为中位值（992 = CRSF neutral）
     channels_.resize(16, 992);
 }
@@ -35,11 +62,15 @@ bool CRSFTransport::connect() {
 void CRSFTransport::disconnect() {
     if (running_) {
         running_ = false;
+        wake_cv_.notify_all();   // 唤醒等待心跳的发送线程，避免 join 卡 200ms
         if (send_thread_.joinable()) {
             send_thread_.join();
         }
     }
-    // SerialPort 在析构时自动关闭，无需显式调用
+    // 显式关闭：BLE 链路需要停止后台 D-Bus 线程并重连状态机
+    if (serial_) {
+        serial_->closePort();
+    }
 }
 
 void CRSFTransport::setChannel(uint8_t ch_index, uint16_t value) {
@@ -115,12 +146,56 @@ void CRSFTransport::createChannelsFrame(uint8_t *buffer, size_t &length) {
     length = 26; // 整个帧长度: sync(1) + len(1) + type(1) + payload(22) + crc(1) = 26
 }
 
+void CRSFTransport::frameReady() {
+    if (!event_driven_ || !running_) return;
+    {
+        std::lock_guard<std::mutex> lock(wake_mutex_);
+        frame_ready_ = true;
+    }
+    wake_cv_.notify_one();
+}
+
+void CRSFTransport::sendThreadEventDriven() {
+    uint8_t frame[CRSF_FRAME_SIZE_MAX];
+    uint8_t lastFrame[CRSF_FRAME_SIZE_MAX] = {};
+    size_t length = 0;
+    size_t lastLength = 0;
+
+    while (running_) {
+        bool dueToNewFrame = false;
+        {
+            std::unique_lock<std::mutex> lock(wake_mutex_);
+            dueToNewFrame = wake_cv_.wait_for(
+                lock, std::chrono::milliseconds(CRSF_HEARTBEAT_MS),
+                [this] { return frame_ready_ || !running_; });
+            frame_ready_ = false;
+        }
+        if (!running_) break;
+
+        {
+            std::lock_guard<std::mutex> lock(channels_mutex_);
+            createChannelsFrame(frame, length);
+        }
+        // 与 App 一致：内容相同的新帧跳过；心跳到期仍发送，固件 failsafe 为 1000ms
+        if (dueToNewFrame && lastLength == length && memcmp(frame, lastFrame, length) == 0) {
+            continue;
+        }
+        serial_->writeData(frame, length);
+        memcpy(lastFrame, frame, length);
+        lastLength = length;
+    }
+}
+
 void CRSFTransport::sendThreadFunc() {
+    if (event_driven_) {
+        sendThreadEventDriven();
+        return;
+    }
+
     uint8_t frame[CRSF_FRAME_SIZE_MAX];
     size_t length;
 
     const long period_nsec = 20000000; // 20ms = 20000000 纳秒
-    int frame_count = 0;
 
     struct timespec next_time;
     clock_gettime(CLOCK_MONOTONIC, &next_time);

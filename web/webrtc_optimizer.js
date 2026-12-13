@@ -29,8 +29,12 @@ class WebRTCOptimizer {
             framesDropped: 0,
             framesPerSecond: 0,
             packetLossRate: 0,
-            framesDecoded: 0
+            framesDecoded: 0,
+            frameDropRate: 0
         };
+
+        // 上一次 stats 累计值快照：用于计算"最近一个采样窗口"的实时指标
+        this._lastStatsSample = null;
 
         // 硬件解码检测
         this.hardwareDecodingSupported = false;
@@ -209,12 +213,12 @@ class WebRTCOptimizer {
 
     /**
      * 设置性能监控
-     * 注意：所有性能指标都通过 updateMetricsFromStats() 从 WebRTC stats 获取，
+     * 注意：所有性能指标都由 updateMetricsFromReport() 从 WebRTC stats 计算，
      * 这里不再需要单独监控，避免重复计算和资源浪费
      */
     setupPerformanceMonitoring() {
-        // 性能监控已集成到 updateMetricsFromStats() 中
-        // 所有指标都从 WebRTC stats 获取，保证数据的一致性和准确性
+        // 主页面由 video_rtc.js 每秒把 inbound-rtp 报告交给 updateMetricsFromReport()
+        // 统一计算；updateMetricsFromStats() 仅作为独立采样入口保留
     }
 
     /**
@@ -231,60 +235,95 @@ class WebRTCOptimizer {
 
         try {
             const stats = await peerConnection.getStats();
-            let videoStats = null;
-
-            // 查找入站视频统计
-            for (const [id, report] of stats.entries()) {
+            for (const [, report] of stats.entries()) {
                 if (report.type === 'inbound-rtp' && report.kind === 'video') {
-                    videoStats = report;
-                    break;
+                    return this.updateMetricsFromReport(report);
                 }
             }
-
-            if (!videoStats) return false;
-
-            // 计算平均延迟指标
-            const jitterBufferEmittedCount = videoStats.jitterBufferEmittedCount || 0;
-            const framesDecoded = videoStats.framesDecoded || 0;
-
-            if (jitterBufferEmittedCount === 0 || framesDecoded === 0) return false;
-
-            // 计算平均延迟（累计值除以计数）
-            this.metrics.avgJitterBufferDelay = ((videoStats.jitterBufferDelay || 0) / jitterBufferEmittedCount) * 1000;
-            this.metrics.avgJitterBufferTargetDelay = ((videoStats.jitterBufferTargetDelay || 0) / jitterBufferEmittedCount) * 1000;
-            this.metrics.avgJitterBufferMinimumDelay = ((videoStats.jitterBufferMinimumDelay || 0) / jitterBufferEmittedCount) * 1000;
-            this.metrics.avgDecodeTime = ((videoStats.totalDecodeTime || 0) / framesDecoded) * 1000;
-            this.metrics.avgTotalProcessingDelay = ((videoStats.totalProcessingDelay || 0) / jitterBufferEmittedCount) * 1000;
-
-            // 计算视频元素缓冲区延迟
-            let videoBufferDelay = 0;
-            if (this.videoElement && this.videoElement.readyState >= 2) {
-                const currentTime = this.videoElement.currentTime;
-                const buffered = this.videoElement.buffered;
-                if (buffered && buffered.length > 0) {
-                    const bufferedEnd = buffered.end(buffered.length - 1);
-                    videoBufferDelay = (bufferedEnd - currentTime) * 1000;
-                }
-            }
-            this.metrics.videoBufferDelay = videoBufferDelay;
-
-            // 计算总播放延迟
-            this.metrics.totalPlaybackDelay = this.metrics.avgJitterBufferDelay + videoBufferDelay + this.metrics.avgDecodeTime;
-
-            // 获取其他性能指标
-            this.metrics.framesDropped = videoStats.framesDropped || 0;
-            this.metrics.framesPerSecond = videoStats.framesPerSecond || 0;
-            this.metrics.framesDecoded = framesDecoded;
-            
-            const packetsLost = videoStats.packetsLost || 0;
-            const packetsReceived = videoStats.packetsReceived || 0;
-            this.metrics.packetLossRate = packetsReceived > 0 ? packetsLost / packetsReceived : 0;
-
-            return true;
+            return false;
         } catch (err) {
             console.warn('更新性能指标失败:', err);
             return false;
         }
+    }
+
+    /**
+     * 用一份 inbound-rtp 视频报告更新指标（复用调用方已取到的 stats，避免重复 getStats）
+     * @param {RTCInboundRtpStreamStats} videoStats
+     * @returns {boolean} 是否成功更新
+     */
+    updateMetricsFromReport(videoStats) {
+        if (!videoStats) return false;
+
+        const sample = {
+            jitterBufferDelay: videoStats.jitterBufferDelay || 0,
+            jitterBufferTargetDelay: videoStats.jitterBufferTargetDelay || 0,
+            jitterBufferMinimumDelay: videoStats.jitterBufferMinimumDelay || 0,
+            totalProcessingDelay: videoStats.totalProcessingDelay || 0,
+            totalDecodeTime: videoStats.totalDecodeTime || 0,
+            jitterBufferEmittedCount: videoStats.jitterBufferEmittedCount || 0,
+            framesDecoded: videoStats.framesDecoded || 0,
+            framesDropped: videoStats.framesDropped || 0,
+            packetsLost: videoStats.packetsLost || 0,
+            packetsReceived: videoStats.packetsReceived || 0
+        };
+
+        // jitterBufferDelay / totalDecodeTime 等是"连接建立以来的累计值"，
+        // 直接除以累计帧数得到的是会话平均：早期一次抖动或丢包会把它永久抬高，
+        // 刷新页面后累计值归零又从 0 慢慢爬回来，看起来就是"延迟越跑越高、F5 就好"。
+        // 用相邻两次采样的差值，得到最近一个采样窗口的真实值。
+        let prev = this._lastStatsSample;
+        if (prev && ['jitterBufferDelay', 'jitterBufferEmittedCount', 'totalDecodeTime',
+                'framesDecoded', 'packetsReceived'].some(k => sample[k] < prev[k])) {
+            // 连接重建 / SSRC 切换时累计值会回退，丢弃旧基线
+            prev = null;
+        }
+        this._lastStatsSample = sample;
+
+        const windowMs = (field, countField) => {
+            if (!prev) return null;
+            const count = sample[countField] - prev[countField];
+            return count > 0 ? Math.max(0, (sample[field] - prev[field]) / count * 1000) : null;
+        };
+
+        const jitter = windowMs('jitterBufferDelay', 'jitterBufferEmittedCount');
+        if (jitter !== null) this.metrics.avgJitterBufferDelay = jitter;
+        const target = windowMs('jitterBufferTargetDelay', 'jitterBufferEmittedCount');
+        if (target !== null) this.metrics.avgJitterBufferTargetDelay = target;
+        const minimum = windowMs('jitterBufferMinimumDelay', 'jitterBufferEmittedCount');
+        if (minimum !== null) this.metrics.avgJitterBufferMinimumDelay = minimum;
+        const processing = windowMs('totalProcessingDelay', 'jitterBufferEmittedCount');
+        if (processing !== null) this.metrics.avgTotalProcessingDelay = processing;
+        const decode = windowMs('totalDecodeTime', 'framesDecoded');
+        if (decode !== null) this.metrics.avgDecodeTime = decode;
+
+        // 窗口丢包率 / 丢帧率：累计比例同样会被早期事件永久污染，令自适应策略卡死
+        if (prev) {
+            const lost = Math.max(0, sample.packetsLost - prev.packetsLost);
+            const received = Math.max(0, sample.packetsReceived - prev.packetsReceived);
+            this.metrics.packetLossRate = lost + received > 0 ? lost / (lost + received) : 0;
+
+            const dropped = Math.max(0, sample.framesDropped - prev.framesDropped);
+            const decoded = Math.max(0, sample.framesDecoded - prev.framesDecoded);
+            this.metrics.frameDropRate = dropped + decoded > 0 ? dropped / (dropped + decoded) : 0;
+        }
+
+        // 视频元素缓冲区延迟（实时值；live 流 buffered 一般为空）
+        let videoBufferDelay = 0;
+        if (this.videoElement && this.videoElement.readyState >= 2) {
+            const buffered = this.videoElement.buffered;
+            if (buffered && buffered.length > 0) {
+                videoBufferDelay = Math.max(0, (buffered.end(buffered.length - 1) - this.videoElement.currentTime) * 1000);
+            }
+        }
+        this.metrics.videoBufferDelay = videoBufferDelay;
+        this.metrics.totalPlaybackDelay = this.metrics.avgJitterBufferDelay + videoBufferDelay + this.metrics.avgDecodeTime;
+
+        this.metrics.framesDropped = sample.framesDropped;
+        this.metrics.framesPerSecond = videoStats.framesPerSecond || 0;
+        this.metrics.framesDecoded = sample.framesDecoded;
+
+        return true;
     }
 
     /**
@@ -367,7 +406,9 @@ class WebRTCOptimizer {
 
         this._e2eInterval = setInterval(async () => {
             try {
-                const m = await this.getMetrics(true);
+                // 指标由 video_rtc.js 每秒的 stats 采样更新，这里只读缓存，
+                // 避免重复采样把差分窗口切碎
+                const m = await this.getMetrics();
                 
                 const report = {
                     type: 'e2e_report',
@@ -540,8 +581,8 @@ class WebRTCOptimizer {
         if (m.rtt > 0) {
             parts.push(`Net:${m.rtt.toFixed(0)}ms`);
         }
-        if (m.jitterBuffer > 0) {
-            parts.push(`JB:${m.jitterBuffer.toFixed(0)}ms`);
+        if (m.avgJitterBufferDelay > 0) {
+            parts.push(`JB:${m.avgJitterBufferDelay.toFixed(0)}ms`);
         }
 
         if (parts.length > 0) {

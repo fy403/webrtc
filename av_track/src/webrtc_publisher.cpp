@@ -1,6 +1,9 @@
 #include "webrtc_publisher.h"
+#include "adaptive_quality_controller.h"
 #include "latency_tracker.h"
+#include "network_quality.h"
 #include <chrono>
+#include <cstdio>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -9,6 +12,7 @@
 #include <thread>
 #include <atomic>
 #include <mutex>
+#include <sstream>
 #include <vector>
 #include <memory>
 
@@ -21,6 +25,44 @@
 
 template <class T> weak_ptr<T> make_weak_ptr(shared_ptr<T> ptr) {
   return weak_ptr<T>(ptr);
+}
+
+// libjuice 每个 ICE description 最多保存 20 个远端候选（非 ESP 默认）。
+// Chrome 打开 TURN 后会 trickle 大量候选（TCP / mDNS / RTCP component 等），
+// 一旦塞满，后续的 peer-reflexive 候选无法加入，ICE 检查全部失败：
+//   "Description already has the maximum number of candidates"
+//   "Failed to add remote peer reflexive candidate from STUN message"
+// 这里只保留低延迟场景真正有用的候选：RTP component 的 UDP、非 mDNS。
+// 单个 peer 最多加入多少个远端候选。libjuice 上限是 20，留 8 个空位给
+// STUN 触发的 peer-reflexive 候选，避免再次撞顶。
+static constexpr int kMaxRemoteCandidatesPerPeer = 12;
+
+static bool parseUsableRemoteCandidate(const std::string &sdp,
+                                       std::string *keyOut) {
+  // candidate:<foundation> <component> <transport> <priority> <addr> <port> typ <type> ...
+  std::istringstream iss(sdp);
+  std::string prefix, transport, addr, typKeyword, type;
+  int component = 0, port = 0;
+  unsigned long priority = 0;
+  if (!(iss >> prefix >> component >> transport >> priority >> addr >> port))
+    return false;
+  if (prefix.rfind("candidate:", 0) != 0)
+    return false;
+  if (!(iss >> typKeyword) || typKeyword != "typ")
+    return false;
+  if (!(iss >> type))
+    return false;
+  if (component != 1)
+    return false;  // rtcp-mux：不需要 RTCP component
+  if (transport != "udp")
+    return false;  // TCP 候选对低延迟链路无用，且数量很多
+  if (addr.size() >= 5 && addr.compare(addr.size() - 5, 5, ".local") == 0)
+    return false;  // mDNS 候选，板子无法解析
+  if (type != "host" && type != "srflx" && type != "prflx" && type != "relay")
+    return false;
+  if (keyOut)
+    *keyOut = addr + ":" + std::to_string(port);
+  return true;
 }
 
 // ====== 分辨率字符串校验/归一化（来自不可信 DataChannel，必须白名单化）======
@@ -67,11 +109,38 @@ std::string randomId(size_t length) {
   return id;
 }
 
+// 从远端 SDP 中解析指定媒体类型的 a=mid 值。
+// 浏览器 offer 的 mid 通常是 "0"/"1"/"2"，本端 track 必须使用相同 mid，
+// 否则 libdatachannel 无法把本地 track 与远端 m-line 配对，会把视频拒成
+// m=video 0 并另发一次重协商 offer；Chrome 不接受 m-line 顺序变化，连接会卡死。
+static std::string findMediaMid(const std::string &sdp,
+                                const std::string &kind) {
+  std::istringstream iss(sdp);
+  std::string line;
+  bool inTarget = false;
+  while (std::getline(iss, line)) {
+    if (!line.empty() && line.back() == '\r')
+      line.pop_back();
+    if (line.rfind("m=", 0) == 0) {
+      inTarget = (line.rfind("m=" + kind + " ", 0) == 0);
+      continue;
+    }
+    if (inTarget && line.rfind("a=mid:", 0) == 0) {
+      std::string mid = line.substr(6);
+      if (!mid.empty())
+        return mid;
+    }
+  }
+  return "";
+}
+
 // 创建并设置 PeerConnection
 shared_ptr<rtc::PeerConnection> WebRTCPublisher::createPeerConnection(
     const rtc::Configuration &config,
     weak_ptr<rtc::WebSocket> wws,
-    const std::string &id) {
+    const std::string &id,
+    const std::string &videoMid,
+    const std::string &audioMid) {
   auto pc = std::make_shared<rtc::PeerConnection>(config);
 
   pc->onGatheringStateChange([](rtc::PeerConnection::GatheringState state) {
@@ -119,7 +188,7 @@ shared_ptr<rtc::PeerConnection> WebRTCPublisher::createPeerConnection(
     std::cout << "Using video codec: " << video_codec << std::endl;
 
     // Create video track and add to connection
-    rtc::Description::Video media("video",
+    rtc::Description::Video media(videoMid.empty() ? "video" : videoMid,
                                   rtc::Description::Direction::SendOnly);
 
     // 根据编码器类型添加相应的codec
@@ -236,7 +305,7 @@ shared_ptr<rtc::PeerConnection> WebRTCPublisher::createPeerConnection(
   }
 
   if (audio_capturer_ != nullptr && audio_capturer_->is_running()) {
-    rtc::Description::Audio audio_media("audio",
+    rtc::Description::Audio audio_media(audioMid.empty() ? "audio" : audioMid,
                                         rtc::Description::Direction::SendRecv);
     audio_media.addOpusCodec(111); // Add Opus codec with payload type 111
     uint32_t audio_ssrc = dis(gen);
@@ -431,8 +500,36 @@ shared_ptr<rtc::PeerConnection> WebRTCPublisher::createPeerConnection(
                 if (format != "-1") std::cout << format;
                 std::cout << std::endl;
 
-                // 调用视频配置重置方法
-                video_capturer_->reconfigure(resolution, fps, bitrate, format);
+                if (adaptiveStopped_.load()) {
+                  // stop() 已开始：不再触碰 video_capturer_，避免与析构交错。
+                  std::cout << "Video config ignored (publisher stopping)"
+                            << std::endl;
+                } else if (adaptiveController_) {
+                  // 手动参数成为新的满档基线。-1（保持）必须用保存的基线值补全，
+                  // 否则会把自动降档后的低画质固化成新基线。
+                  QualityBaseline b = manualBaseline_;
+                  if (resolution != "-1" && !resolution.empty()) {
+                    int w = 0, h = 0;
+                    if (sscanf(resolution.c_str(), "%dx%d", &w, &h) == 2 &&
+                        w > 0 && h > 0) {
+                      b.width = w & ~1;
+                      b.height = h & ~1;
+                    }
+                  }
+                  if (fps != -1) {
+                    b.fps = fps;
+                  }
+                  if (bitrate != -1) {
+                    b.bitrate_bps = bitrate;
+                  }
+                  manualBaseline_ = b;
+                  // 控制器内部持 adapt_mutex_ 串行完成"重置基线 + 下发
+                  // reconfigure"，避免后台决策线程用旧基线覆盖手动参数。
+                  adaptiveController_->onManualConfig(b, format);
+                } else {
+                  // 自适应关闭：完全保持原有行为（含 -1 保持语义）。
+                  video_capturer_->reconfigure(resolution, fps, bitrate, format);
+                }
               }
 
             // ====== E2E 延时：接收前端回传的网络/渲染延时 ======
@@ -441,6 +538,23 @@ shared_ptr<rtc::PeerConnection> WebRTCPublisher::createPeerConnection(
               double decode = msg.value("decode", 0.0);
               double buffer = msg.value("videoBuffer", 0.0);
               double rtt = msg.value("rtt", 0.0);
+              // 前端每 5s 上报一次接收端真实统计，供弱网自适应只读采样。
+              // 原有 e2e_backend 应答逻辑保持不变。
+              double packet_loss = msg.value("packetLoss", 0.0);
+              double total_playback = msg.value("totalPlayback", 0.0);
+              double recv_fps = msg.value("fps", 0.0);
+              // 累计帧数用 double 中转，兼容前端 JSON 里的整数/浮点表示。
+              double decoded_d = msg.value("framesDecoded", 0.0);
+              double dropped_d = msg.value("framesDropped", 0.0);
+              uint64_t frames_decoded =
+                  decoded_d > 0 ? static_cast<uint64_t>(decoded_d) : 0;
+              uint64_t frames_dropped =
+                  dropped_d > 0 ? static_cast<uint64_t>(dropped_d) : 0;
+              if (networkQuality_) {
+                networkQuality_->updateFromE2e(
+                    packet_loss * 100.0, rtt, jitter, buffer, total_playback,
+                    decode, recv_fps, frames_decoded, frames_dropped);
+              }
 
               if (video_capturer_) {
                 auto* tracker = video_capturer_->get_latency_tracker();
@@ -576,6 +690,12 @@ WebRTCPublisher::WebRTCPublisher(const std::string &client_id, Config *config)
   
   config_->display();
   
+  // 弱网自适应总开关：默认开启；关闭后完全回到原有固定画质行为，
+  // 不创建后台线程、不改动任何流水线逻辑。
+  adaptiveEnabled_ = config_->getAsBool("adaptiveQualityEnabled", true);
+  // 对端 RTCP 反馈状态：所有 PeerConnection 共用，控制器只读快照。
+  networkQuality_ = std::make_shared<NetworkQualityState>();
+
   int framerate = config_->getAsInt("framerate", 30);
   // 低延时优化：将队列容量从 fps+4 (34帧≈1.1秒) 缩小到 fps/5+2 (8帧≈0.26秒)
   // 配合 try_push + clear 策略，满队列时会主动清空旧帧，优先保证低延时
@@ -638,6 +758,60 @@ WebRTCPublisher::~WebRTCPublisher() {
   stop();
 }
 
+void WebRTCPublisher::startAdaptiveController() {
+  if (!adaptiveEnabled_.load() || adaptiveStopped_.load() ||
+      video_capturer_ == nullptr || adaptiveController_ != nullptr) {
+    return;
+  }
+
+  AdaptiveConfig cfg;
+  cfg.enabled = true;
+  cfg.sample_ms = config_->getAsInt("adaptiveSampleMs", 200);
+  cfg.bad_window_percent =
+      config_->getAsInt("adaptiveBadWindowPercent", 30);
+  cfg.good_samples_to_recover =
+      config_->getAsInt("adaptiveGoodWindowsToRecover", 3);
+  cfg.cooldown_ms = config_->getAsInt("adaptiveCooldownMs", 5000);
+  cfg.min_fps = config_->getAsInt("adaptiveMinFps", 10);
+  cfg.min_bitrate_kbps = config_->getAsInt("adaptiveMinBitrateKbps", 300);
+  cfg.bad_loss_percent = config_->getAsInt("adaptiveBadLossPercent", 2);
+  cfg.bad_rtt_ms = config_->getAsInt("adaptiveBadRttMs", 300);
+  cfg.bad_jitter_ms = config_->getAsInt("adaptiveBadJitterMs", 150);
+  cfg.bad_total_playback_ms =
+      config_->getAsInt("adaptiveBadTotalPlaybackMs", 200);
+  cfg.min_fps_ratio_percent =
+      config_->getAsInt("adaptiveMinFpsRatioPercent", 70);
+  cfg.bad_frame_drop_delta =
+      config_->getAsInt("adaptiveBadFrameDropDelta", 2);
+  cfg.feedback_timeout_ms =
+      config_->getAsInt("adaptiveFeedbackTimeoutMs", 7000);
+  cfg.no_feedback_as_bad =
+      config_->getAsBool("adaptiveNoFeedbackAsBad", true);
+  cfg.no_feedback_max_level =
+      config_->getAsInt("adaptiveNoFeedbackMaxLevel", 2);
+
+  // 编码器已在 video_capturer_->start() 中打开；config.txt 没有码率键，
+  // 启动时走自动码率，所以满档基线必须从编码器上下文只读取得。
+  manualBaseline_ = video_capturer_->get_quality_baseline();
+  adaptiveController_ = std::make_unique<AdaptiveQualityController>(
+      video_capturer_, cfg, manualBaseline_, networkQuality_);
+  adaptiveController_->start();
+  std::cout << "[ADAPT] weak-network adaptive quality enabled (e2e_report)"
+            << std::endl;
+}
+
+void WebRTCPublisher::stopAdaptiveController() {
+  if (adaptiveStopped_.exchange(true)) {
+    return; // stop() 会被 main 与析构各调一次，保持幂等
+  }
+  if (adaptiveController_) {
+    // 置停止标志、唤醒 wait_for 并 join。对象保留到本类析构，
+    // 避免与在途的 DataChannel 回调并发销毁。
+    adaptiveController_->stop();
+    std::cout << "[ADAPT] weak-network adaptive quality stopped" << std::endl;
+  }
+}
+
 void WebRTCPublisher::start() {
   // 启动视频捕获
   if (video_capturer_ != nullptr) {
@@ -645,6 +819,8 @@ void WebRTCPublisher::start() {
       throw std::runtime_error("Failed to start video capture");
     } else {
       std::cout << "Video capture thread started" << std::endl;
+      // 编码器已打开，此时才能读到真实基线并启动后台异步统计线程。
+      startAdaptiveController();
     }
   } else {
     std::cout << "No video device is specified" << std::endl;
@@ -745,14 +921,18 @@ rtc::Configuration WebRTCPublisher::createIceConfig() {
               << std::endl;
   }
 
-  // 添加 TURN 服务器配置支持（暂时禁用：TURN 403 导致 DTLS 握手超时）
+  // 添加 TURN 服务器配置（凭证不正确会返回 401/403，导致拿不到 relay 候选、
+  // DTLS 握手超时；用户名/密码必须与前端 config.js 中的 TURN 配置一致）
   if (!turnServer.empty()) {
     std::cout << "TURN server is " << turnServer << ":" << turnPort
-              << " (DISABLED - causing DTLS handshake failure)" << std::endl;
-    // TODO: 排查 TURN 凭证/权限后再启用
-    // config.iceServers.push_back(
-    //     rtc::IceServer(turnServer, turnPort, turnUser, turnPass,
-    //                    rtc::IceServer::RelayType::TurnUdp));
+              << " (enabled, TurnUdp, user=" << turnUser << ")" << std::endl;
+    if (!turnUser.empty() && !turnPass.empty()) {
+      config.iceServers.push_back(
+          rtc::IceServer(turnServer, turnPort, turnUser, turnPass,
+                         rtc::IceServer::RelayType::TurnUdp));
+    } else {
+      std::cerr << "TURN credentials are empty, skipping" << std::endl;
+    }
   }
 
   if (udpMux) {
@@ -882,24 +1062,60 @@ void WebRTCPublisher::setupWebSocketCallbacks(std::shared_ptr<rtc::WebSocket> ws
         return;
       }
     }
+    std::string remoteSdp;
+    if (type == "offer" || type == "answer") {
+      remoteSdp = message["description"].get<std::string>();
+    }
+
     // 先释放锁再创建新 PC，避免 createPeerConnection 内部加锁产生死锁
     if (need_create) {
+      {
+        std::lock_guard<std::mutex> lk(remoteCandidateMutex_);
+        remoteCandidateKeys_.erase(id);
+      }
       std::cout << "Answering to " + id << std::endl;
-      pc = createPeerConnection(config, wws, id);
+      std::string videoMid = type == "offer" ? findMediaMid(remoteSdp, "video") : "";
+      std::string audioMid = type == "offer" ? findMediaMid(remoteSdp, "audio") : "";
+      std::cout << "Using remote mids: video=" << videoMid
+                << ", audio=" << audioMid << std::endl;
+      pc = createPeerConnection(config, wws, id, videoMid, audioMid);
     }
 
     if (type == "offer" || type == "answer") {
-      auto sdp = message["description"].get<std::string>();
-      pc->setRemoteDescription(rtc::Description(sdp, type));
+      pc->setRemoteDescription(rtc::Description(remoteSdp, type));
     } else if (type == "candidate") {
       auto sdp = message["candidate"].get<std::string>();
       auto mid = message["mid"].get<std::string>();
+      std::string key;
+      if (!parseUsableRemoteCandidate(sdp, &key)) {
+        std::cout << "Ignored ICE candidate (TCP/mDNS/RTCP/unknown): " << sdp
+                  << std::endl;
+        return;
+      }
+      std::lock_guard<std::mutex> lk(remoteCandidateMutex_);
+      auto &keys = remoteCandidateKeys_[id];
+      if (keys.size() >= kMaxRemoteCandidatesPerPeer) {
+        std::cout << "Ignored ICE candidate: per-peer limit "
+                  << kMaxRemoteCandidatesPerPeer << " reached (" << sdp << ")"
+                  << std::endl;
+        return;
+      }
+      if (!keys.insert(key).second) {
+        std::cout << "Ignored duplicate ICE candidate: " << sdp << std::endl;
+        return;
+      }
       pc->addRemoteCandidate(rtc::Candidate(sdp, mid));
+      std::cout << "Added remote ICE candidate (" << keys.size() << "/"
+                << kMaxRemoteCandidatesPerPeer << "): " << sdp << std::endl;
     }
   });
 }
 
 void WebRTCPublisher::stop() {
+  // 必须最先停止并 join 后台决策线程：它持有 video_capturer_ 裸指针，
+  // 而本函数末尾会 delete video_capturer_ 并关闭编码器。
+  stopAdaptiveController();
+
   // 停止 WebSocket 心跳线程
   stopWsHeartbeat();
   // 停止 WebSocket 重连线程
@@ -914,6 +1130,10 @@ void WebRTCPublisher::stop() {
       }
     }
     peerConnectionMap_.clear();
+  }
+  {
+    std::lock_guard<std::mutex> lk(remoteCandidateMutex_);
+    remoteCandidateKeys_.clear();
   }
   {
     std::lock_guard<std::mutex> lk(dcMapMutex_);

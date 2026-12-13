@@ -47,6 +47,31 @@ profile=lowlatency                 # 编码场景：lowlatency（低延时）/ h
 # volume=1.0                        # 音频输出音量（0.0~1.0）
 
 # =============================================================================
+# 弱网自适应 (Adaptive Quality)
+# =============================================================================
+# 判据来自前端 e2e_report（DataChannel 回传的接收端真实统计）：packetLoss
+# 窗口丢包率、rtt、jitterBuffer、totalPlayback/videoBuffer、接收端 fps、
+# 相邻报告间的丢帧增量。一份报告只判定一次，避免旧报告重复把档位推满。
+# 判为弱网时按档位同时降分辨率/帧率/码率，统一走 reconfigure 接口下发。
+# 关闭总开关后完全回到原有固定画质行为。
+adaptiveQualityEnabled=true       # 总开关，默认开启
+adaptiveSampleMs=200              # 后台只读采样周期(ms)
+adaptiveBadLossPercent=2          # e2e packetLoss*100 达到该值判弱网(%)
+adaptiveBadRttMs=300              # e2e rtt 达到该值判弱网(ms)
+adaptiveBadJitterMs=150           # e2e jitterBuffer 达到该值判弱网(ms)
+adaptiveBadTotalPlaybackMs=200    # totalPlayback/videoBuffer 达到该值判弱网(ms)
+adaptiveMinFpsRatioPercent=70     # 接收端 fps 低于目标帧率该比例判弱网(%)
+adaptiveBadFrameDropDelta=2       # 相邻报告间丢帧增量达到该值判弱网(帧)
+adaptiveFeedbackTimeoutMs=7000    # 无 e2e_report 超过该时间视为反馈失效(ms，上报周期 5s)
+adaptiveNoFeedbackAsBad=true      # 收不到前端上报时判弱网
+adaptiveNoFeedbackMaxLevel=2      # 无反馈时最多降到第几档，防止在最低画质卡死
+adaptiveBadWindowPercent=30       # 2s 窗口内坏样本占比达到该值判弱网(%)
+adaptiveGoodWindowsToRecover=3    # 连续多少个良好窗口才回升一档
+adaptiveCooldownMs=5000           # 换档冷却 / 启动与重配后的观察期(ms)
+adaptiveMinFps=10                 # 降档帧率下限
+adaptiveMinBitrateKbps=300        # 降档码率下限(kbps)
+
+# =============================================================================
 # Debug Configuration (调试配置)
 # =============================================================================
 debug=false                       # 启用调试模式

@@ -9,6 +9,10 @@ window.addEventListener('load', () => {
     const shellKillBtn = document.getElementById('shellKillBtn');
     const restartAvBtn = document.getElementById('restartAvBtn');
     const restartDataBtn = document.getElementById('restartDataBtn');
+    const logsAvBtn = document.getElementById('logsAvBtn');
+    const logsDataBtn = document.getElementById('logsDataBtn');
+    // 只有 CMD DataChannel 连接后才允许发送命令
+    const cmdActionButtons = [restartAvBtn, restartDataBtn, logsAvBtn, logsDataBtn].filter(Boolean);
 
     if (!terminalPanel || !xtermContainer) return;
 
@@ -123,6 +127,9 @@ window.addEventListener('load', () => {
     const cmdDataChannelMap = {};
     let cmdCurrentDataChannel = null;
     let cmdCurrentPeerConnection = null;
+    // AI Agent 桥接层状态订阅：声明提前，避免 load 回调中先调用 cmdUpdateStatus 时触发 TDZ
+    const cmdBridgeListeners = [];
+    let cmdBridgeLastState = 'disconnected';
     let cmdSignalingWs = null;
     let cmdReconnectInterval = null;
     let cmdWsReconnectInterval = null;
@@ -174,6 +181,8 @@ window.addEventListener('load', () => {
     // Status
     // =========================================================================
     function cmdUpdateStatus(text) {
+        // AI Agent 桥接层：集中广播 CMD LINK 状态（唯一改动的既有函数体）
+        cmdBridgeEmitState(text);
         if (terminalStatus) terminalStatus.textContent = text;
         if (cmdStatusEl) cmdStatusEl.textContent = text;
         if (shellStatusDot) {
@@ -223,9 +232,11 @@ window.addEventListener('load', () => {
                                 localCand.ip || localCand.ipAddress || '--';
                             const localPort = localCand.port || '';
                             if (cmdLocalCandEl) {
+                                const shownAddr = formatIceAddress(localAddr);
                                 cmdLocalCandEl.textContent = localPort ?
-                                    `${localAddr}:${localPort}` : localAddr;
+                                    `${shownAddr}:${localPort}` : shownAddr;
                                 cmdLocalCandEl.title =
+                                    `Address: ${localAddr}${localPort ? ':' + localPort : ''}\n` +
                                     `Type: ${localType}\n` +
                                     `Protocol: ${localCand.protocol || '--'}\n` +
                                     `Priority: ${localCand.priority || '--'}`;
@@ -236,9 +247,11 @@ window.addEventListener('load', () => {
                                 remoteCand.ip || remoteCand.ipAddress || '--';
                             const remotePort = remoteCand.port || '';
                             if (cmdRemoteCandEl) {
+                                const shownAddr = formatIceAddress(remoteAddr);
                                 cmdRemoteCandEl.textContent = remotePort ?
-                                    `${remoteAddr}:${remotePort}` : remoteAddr;
+                                    `${shownAddr}:${remotePort}` : shownAddr;
                                 cmdRemoteCandEl.title =
+                                    `Address: ${remoteAddr}${remotePort ? ':' + remotePort : ''}\n` +
                                     `Type: ${remoteCand.candidateType || 'unknown'}\n` +
                                     `Protocol: ${remoteCand.protocol || '--'}\n` +
                                     `Priority: ${remoteCand.priority || '--'}`;
@@ -289,6 +302,7 @@ window.addEventListener('load', () => {
         // (the raw byte will also be written to PTY, but having an explicit
         //  signal helps on slow links)
         if (data.length === 1 && data.charCodeAt(0) === 3) {
+            cmdCancelPendingCommand();
             try {
                 cmdCurrentDataChannel.send(JSON.stringify({
                     type: 'shell_kill',
@@ -322,20 +336,40 @@ window.addEventListener('load', () => {
         } catch (e) {}
     });
 
+    // =========================================================================
+    // Command switching: docker logs -f keeps the PTY busy, so a new command
+    // would be swallowed as its stdin. Always interrupt the foreground command
+    // first, then wait briefly for the shell to return to its prompt.
+    // =========================================================================
+    const CMD_SWITCH_DELAY_MS = 200;
+    let cmdPendingCommandTimer = null;
+
+    function cmdCancelPendingCommand() {
+        if (cmdPendingCommandTimer !== null) {
+            clearTimeout(cmdPendingCommandTimer);
+            cmdPendingCommandTimer = null;
+        }
+    }
+
+    // Same as Ctrl+C: signal the shell and write the raw ^C byte to the PTY
+    function cmdInterrupt() {
+        if (!cmdCurrentDataChannel || cmdCurrentDataChannel.readyState !== 'open') return;
+        try {
+            cmdCurrentDataChannel.send(JSON.stringify({
+                type: 'shell_kill',
+                signal: 'SIGINT'
+            }));
+            cmdCurrentDataChannel.send(new Uint8Array([3]));
+        } catch (e) {
+            console.error('[CMD] interrupt failed:', e);
+        }
+    }
+
     // Ctrl+C button at terminal header
     if (shellKillBtn) {
         shellKillBtn.addEventListener('click', () => {
-            // Send SIGINT (Ctrl+C)
-            if (cmdCurrentDataChannel && cmdCurrentDataChannel.readyState === 'open') {
-                try {
-                    cmdCurrentDataChannel.send(JSON.stringify({
-                        type: 'shell_kill',
-                        signal: 'SIGINT'
-                    }));
-                    // Also send raw Ctrl+C byte to PTY
-                    cmdCurrentDataChannel.send(new Uint8Array([3]));
-                } catch (e) {}
-            }
+            cmdCancelPendingCommand();
+            cmdInterrupt();
         });
     }
 
@@ -356,23 +390,51 @@ window.addEventListener('load', () => {
         }
     }
 
+    // Terminate the previous command before running a new one.
+    // Rapid switches keep only the last requested command.
+    function cmdRunCommand(command) {
+        if (!cmdCurrentDataChannel || cmdCurrentDataChannel.readyState !== 'open') {
+            term.writeln('\x1b[31m[ERROR] Not connected\x1b[0m');
+            return;
+        }
+        cmdCancelPendingCommand();
+        cmdInterrupt();
+        cmdPendingCommandTimer = setTimeout(() => {
+            cmdPendingCommandTimer = null;
+            cmdSendCommand(command);
+        }, CMD_SWITCH_DELAY_MS);
+    }
+
     // Restart AV container button
     if (restartAvBtn) {
         restartAvBtn.addEventListener('click', () => {
-            cmdSendCommand('docker restart webrtc_av_track');
+            cmdRunCommand('docker restart webrtc_av_track');
         });
     }
 
     // Restart Data container button
     if (restartDataBtn) {
         restartDataBtn.addEventListener('click', () => {
-            cmdSendCommand('docker restart webrtc_data_track');
+            cmdRunCommand('docker restart webrtc_data_track');
         });
     }
 
-    // Disable restart buttons initially
-    if (restartAvBtn) restartAvBtn.disabled = true;
-    if (restartDataBtn) restartDataBtn.disabled = true;
+    // Follow AV container logs
+    if (logsAvBtn) {
+        logsAvBtn.addEventListener('click', () => {
+            cmdRunCommand('docker logs -f webrtc_av_track');
+        });
+    }
+
+    // Follow Data container logs
+    if (logsDataBtn) {
+        logsDataBtn.addEventListener('click', () => {
+            cmdRunCommand('docker logs -f webrtc_data_track');
+        });
+    }
+
+    // Disable command buttons initially
+    cmdActionButtons.forEach(btn => btn.disabled = true);
 
     // Click anywhere on terminal container → focus terminal
     if (xtermContainer) {
@@ -400,9 +462,8 @@ window.addEventListener('load', () => {
                 cmdUpdateConnectionInfo(cmdCurrentPeerConnection);
             }
 
-            // Enable restart buttons
-            if (restartAvBtn) restartAvBtn.disabled = false;
-            if (restartDataBtn) restartDataBtn.disabled = false;
+            // Enable command buttons
+            cmdActionButtons.forEach(btn => btn.disabled = false);
 
             // Fit terminal after connection
             if (fitAddon) {
@@ -432,9 +493,9 @@ window.addEventListener('load', () => {
                 }
             }
 
-            // Disable restart buttons
-            if (restartAvBtn) restartAvBtn.disabled = true;
-            if (restartDataBtn) restartDataBtn.disabled = true;
+            // Disable command buttons and drop any command waiting to be sent
+            cmdActionButtons.forEach(btn => btn.disabled = true);
+            cmdCancelPendingCommand();
         };
 
         dc.onerror = () => {
@@ -784,4 +845,86 @@ window.addEventListener('load', () => {
             cmdUpdateStatus('DISCONNECTED');
             cmdStartWsReconnect(cmdUrl);
         });
+
+    // =========================================================================
+    // AI Agent CMD LINK 桥接层（纯加法，不改动既有 Shell / 重连逻辑）
+    // =========================================================================
+    function cmdBridgeEmitState(text) {
+        const label = String(text || '').toUpperCase();
+        const connected = (label === 'CONNECTED' || label === 'RUNNING') &&
+            !!cmdCurrentDataChannel && cmdCurrentDataChannel.readyState === 'open';
+        const state = connected ? 'connected'
+            : (label === 'CONNECTING' ? 'connecting' : 'disconnected');
+        if (state === cmdBridgeLastState) return;
+        cmdBridgeLastState = state;
+        const payload = { state, connected, text: String(text || ''), at: Date.now() };
+        cmdBridgeListeners.slice().forEach(fn => {
+            try {
+                fn(payload);
+            } catch (e) {
+                console.warn('[AIAgent] CMDChannel listener error:', e && e.message);
+            }
+        });
+    }
+
+    function cmdBridgeGuard() {
+        const dc = cmdCurrentDataChannel;
+        if (!dc || dc.readyState !== 'open') {
+            return { ok: false, reason: 'CMD LINK 未连接（命令通道未打开）' };
+        }
+        return { ok: true, dc: dc };
+    }
+
+    window.CMDChannel = {
+        isConnected() {
+            return cmdBridgeGuard().ok;
+        },
+        getState() {
+            return { state: cmdBridgeLastState, connected: cmdBridgeGuard().ok };
+        },
+        // 写入一条 Shell 命令：复用既有终端回显 + TextEncoder(command + '\n') 发送
+        sendCommand(command) {
+            const guard = cmdBridgeGuard();
+            if (!guard.ok) return guard;
+            try {
+                cmdSendCommand(command);
+                return { ok: true, bytes: new TextEncoder().encode(command + '\n').length };
+            } catch (e) {
+                return { ok: false, reason: 'Shell 命令发送失败：' + (e && e.message ? e.message : e) };
+            }
+        },
+        // 先 Ctrl+C 中断上一条命令，再延时执行（复用 cmdRunCommand）
+        runCommand(command) {
+            const guard = cmdBridgeGuard();
+            if (!guard.ok) return guard;
+            try {
+                cmdRunCommand(command);
+                return { ok: true, scheduled: true, bytes: new TextEncoder().encode(command + '\n').length };
+            } catch (e) {
+                return { ok: false, reason: 'Shell 命令调度失败：' + (e && e.message ? e.message : e) };
+            }
+        },
+        interrupt() {
+            const guard = cmdBridgeGuard();
+            if (!guard.ok) return guard;
+            try {
+                cmdInterrupt();
+                return { ok: true, signal: 'SIGINT' };
+            } catch (e) {
+                return { ok: false, reason: '中断命令失败：' + (e && e.message ? e.message : e) };
+            }
+        },
+        onStateChange(handler) {
+            if (typeof handler !== 'function') return () => {};
+            cmdBridgeListeners.push(handler);
+            try {
+                handler({ state: cmdBridgeLastState, connected: cmdBridgeGuard().ok, text: '', at: Date.now() });
+            } catch (e) { /* noop */ }
+            return () => {
+                const idx = cmdBridgeListeners.indexOf(handler);
+                if (idx >= 0) cmdBridgeListeners.splice(idx, 1);
+            };
+        }
+    };
+
 });

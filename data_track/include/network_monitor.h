@@ -12,7 +12,7 @@ public:
     NetworkMonitor();
     ~NetworkMonitor();
 
-    // 获取网络统计信息（下载速度和上传速度，单位：KB/s）
+    // 获取网络统计信息（下载速度和上传速度，单位：bit/s，与 system_status 协议一致）
     bool getStats(double &rx_speed, double &tx_speed);
 
 protected:

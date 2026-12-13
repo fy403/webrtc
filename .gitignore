@@ -27,3 +27,6 @@ logs/pion-turn.log
 .deploy/
 *.zip
 *.tar.gz
+
+dist/
+node_modules/

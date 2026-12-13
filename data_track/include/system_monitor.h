@@ -11,7 +11,7 @@
 #include "network_monitor.h"
 #include "memory_monitor.h"
 #include "service_monitor.h"
-#include "gsm_monitor.h"
+#include "signal_monitor.h"
 #include "gps_nmea_monitor.h"
 
 class SystemMonitor
@@ -24,9 +24,6 @@ public:
 
     // 停止所有监控线程
     void stopMonitoring();
-
-    // 初始化4G模块（可选）
-    bool open_4g(const std::string &gsm_port = "/dev/ttyACM0", int gsm_baudrate = 115200);
 
     // 初始化GPS模块（可选）
     bool open_gps(const std::string &gps_port = "/dev/ttyUSB1", int gps_baudrate = 115200);
@@ -46,10 +43,9 @@ public:
     // Service status
     bool checkServiceStatus(const std::string &service_name);
 
-    // 一次性获取所有GSM/4G模块信息（需要先调用 open_4g）
-    void getGsmInfo(std::string &signal, std::string &simStatus,
-        std::string &network, std::string &moduleInfo,
-        int timeout_ms = 3000);
+    // 车端网络信号强度（后台线程异步采集，这里只读缓存，不阻塞状态帧发送）
+    // type: "wifi" / "cellular" / "none"；dbm 无效时为 SignalMonitor::INVALID_DBM
+    void getSignalInfo(std::string &type, int &dbm);
 
     // GPS NMEA信息获取函数
     bool getGpsGGAInfo(std::string &time, float &latitude, char &lat_dir,
@@ -61,9 +57,6 @@ public:
                        float &speed_knots, float &course);
     bool getGpsVTGInfo(float &course_true, float &speed_knots, float &speed_kmh);
 
-    // 检查4G模块是否已初始化
-    bool is4gInitialized() const { return gsm_monitor_.isInitialized(); }
-
     // 检查GPS模块是否已初始化
     bool isGpsInitialized() const { return gps_monitor_.isInitialized(); }
 
@@ -73,7 +66,7 @@ private:
     NetworkMonitor network_monitor_;
     MemoryMonitor memory_monitor_;
     ServiceMonitor service_monitor_;
-    GSMMonitor gsm_monitor_;
+    SignalMonitor signal_monitor_;
     GPSNMEAMonitor gps_monitor_;
 };
 

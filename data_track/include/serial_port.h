@@ -9,6 +9,8 @@
 #include <errno.h>
 #include <sys/ioctl.h>
 
+#include "serial_link.h"
+
 // 定义termios2结构和相关常量
 #ifndef TERMIOS2_DEFINED
 #define TERMIOS2_DEFINED
@@ -39,17 +41,17 @@ struct termios2 {
 #endif
 
 // CRSF串口配置类 - 固定420000波特率，8数据位，1停止位，无校验
-class SerialPort {
+class SerialPort : public SerialLink {
 private:
     int fd;
     std::string port;
     static const int CRSF_BAUDRATE = 420000;
 
 public:
-    SerialPort(const std::string &port_name) : port(port_name), fd(-1) {}
+    SerialPort(const std::string &port_name) : fd(-1), port(port_name) {}
 
     // 打开CRSF串口（固定420000波特率）
-    bool openPort() {
+    bool openPort() override {
         // 先以 O_NONBLOCK 打开（避免 open() 在 DCD 上阻塞）
         // 然后立即清除  O_NONBLOCK，与 Python pyserial 行为一致
         fd = open(port.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK);
@@ -142,7 +144,7 @@ public:
         return true;
     }
 
-    bool writeData(const uint8_t *data, size_t length) {
+    bool writeData(const uint8_t *data, size_t length) override {
         if (fd == -1) {
             std::cerr << "[ERROR] 串口未打开，无法写入数据" << std::endl;
             return false;
@@ -165,14 +167,14 @@ public:
         return fd;
     }
 
-    void closePort() {
+    void closePort() override {
         if (fd != -1) {
             close(fd);
             fd = -1;
         }
     }
 
-    ~SerialPort() {
+    ~SerialPort() override {
         closePort();
     }
 

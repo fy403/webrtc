@@ -1,0 +1,286 @@
+/* 摄像头发送端调试页面样式（复用 style.css 的主题变量与通用组件） */
+
+.sender-page {
+    max-width: 1500px;
+    margin: 0 auto;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.sender-topbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 12px 18px;
+    background: linear-gradient(135deg, var(--titan-bg-mid) 0%, var(--titan-bg-dark) 100%);
+    border: 1px solid var(--titan-border);
+    clip-path: polygon(0 0, calc(100% - 18px) 0, 100% 18px, 100% 100%, 18px 100%, 0 calc(100% - 18px));
+}
+
+.sender-brand {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+}
+
+.sender-title {
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: 2px;
+    color: var(--titan-primary);
+    text-shadow: var(--titan-glow);
+}
+
+.sender-subtitle {
+    font-size: 11px;
+    letter-spacing: 2px;
+    color: var(--titan-text-dim);
+    text-transform: uppercase;
+}
+
+.sender-actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.config-tip {
+    padding: 10px 14px;
+    border: 1px dashed var(--titan-border);
+    background: rgba(255, 165, 0, 0.04);
+    text-transform: none;
+    letter-spacing: 0;
+    line-height: 1.6;
+    font-size: 12px;
+}
+
+.config-tip b {
+    color: var(--titan-primary);
+}
+
+.sender-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) minmax(340px, 1fr);
+    gap: 14px;
+    align-items: start;
+}
+
+.links-column {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.card-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-bottom: 10px;
+    margin-bottom: 10px;
+    border-bottom: 1px solid var(--titan-border);
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 1.5px;
+    color: var(--titan-primary);
+    text-transform: uppercase;
+    flex-wrap: wrap;
+}
+
+.card-title-icon {
+    width: 18px;
+    height: 18px;
+    flex: none;
+}
+
+.card-title-badge {
+    margin-left: auto;
+    padding: 3px 10px;
+    font-size: 11px;
+    letter-spacing: 1px;
+    color: var(--titan-secondary);
+    border: 1px solid var(--titan-border);
+    background: var(--titan-bg-dark);
+    font-family: 'Courier New', monospace;
+}
+
+.card-title-badge.warn {
+    color: var(--titan-warning);
+}
+
+.card-title-badge.ok {
+    color: var(--titan-success);
+}
+
+.conn-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 10px;
+    color: var(--titan-text-dim);
+}
+
+/* 摄像头 */
+.video-container {
+    margin-top: 0;
+}
+
+.no-cam-hint {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--titan-text-dim);
+    font-size: 13px;
+    letter-spacing: 2px;
+    pointer-events: none;
+}
+
+.camera-controls {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    margin-top: 12px;
+}
+
+.field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.field label {
+    font-size: 10px;
+    color: var(--titan-text-dim);
+    letter-spacing: 1px;
+    text-transform: uppercase;
+}
+
+.field .config-select {
+    width: 100%;
+}
+
+.stat-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 12px;
+}
+
+.stat-box {
+    background: var(--titan-bg-dark);
+    border: 1px solid var(--titan-border);
+    padding: 8px 10px;
+}
+
+.stat-box .k {
+    font-size: 10px;
+    color: var(--titan-text-dim);
+    letter-spacing: 1px;
+}
+
+.stat-box .v {
+    margin-top: 2px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--titan-primary);
+    font-family: 'Courier New', monospace;
+}
+
+/* 链路卡片 */
+.link-card .connection-info {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.video-link {
+    border-left: 3px solid var(--titan-primary);
+}
+
+.ctrl-link {
+    border-left: 3px solid var(--titan-secondary);
+}
+
+.btn-disconnect {
+    border-color: var(--titan-warning);
+    color: var(--titan-warning);
+    background: linear-gradient(180deg, rgba(255, 69, 0, 0.12) 0%, rgba(255, 69, 0, 0.05) 100%);
+}
+
+/* 通道条 */
+.channels-container {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+}
+
+.channel-bar-wrapper.active .channel-label {
+    color: var(--titan-primary-bright);
+    text-shadow: var(--titan-glow);
+}
+
+.channel-bar-wrapper.active .channel-value {
+    color: var(--titan-primary-bright);
+}
+
+/* 日志 */
+.log-panel {
+    height: 190px;
+    overflow-y: auto;
+    background: #05080f;
+    border: 1px solid var(--titan-border);
+    padding: 8px 10px;
+    font-family: 'Courier New', Consolas, monospace;
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.log-line {
+    color: var(--titan-text-dim);
+    white-space: pre-wrap;
+    word-break: break-all;
+}
+
+.log-line.log-ok {
+    color: var(--titan-success);
+}
+
+.log-line.log-warn {
+    color: var(--titan-warning);
+}
+
+.log-line.log-error {
+    color: #ff6b6b;
+}
+
+.log-line.log-in {
+    color: var(--titan-secondary);
+}
+
+@media (max-width: 1100px) {
+    .sender-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .channels-container {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 640px) {
+    .camera-controls {
+        grid-template-columns: 1fr;
+    }
+
+    .stat-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .channels-container {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}

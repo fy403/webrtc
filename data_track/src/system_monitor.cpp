@@ -2,7 +2,7 @@
 
 SystemMonitor::SystemMonitor()
     : cpu_monitor_(), network_monitor_(), memory_monitor_(),
-      service_monitor_(), gsm_monitor_(), gps_monitor_()
+      service_monitor_(), signal_monitor_(), gps_monitor_()
 {
 }
 
@@ -11,6 +11,7 @@ void SystemMonitor::startMonitoring()
     cpu_monitor_.start();
     network_monitor_.start();
     memory_monitor_.start();
+    signal_monitor_.start();
 }
 
 void SystemMonitor::stopMonitoring()
@@ -18,12 +19,7 @@ void SystemMonitor::stopMonitoring()
     cpu_monitor_.stop();
     network_monitor_.stop();
     memory_monitor_.stop();
-}
-
-// 初始化4G模块（可选）
-bool SystemMonitor::open_4g(const std::string &gsm_port, int gsm_baudrate)
-{
-    return gsm_monitor_.open(gsm_port, gsm_baudrate);
+    signal_monitor_.stop();
 }
 
 // 初始化GPS模块（可选）
@@ -57,11 +53,11 @@ bool SystemMonitor::checkServiceStatus(const std::string &service_name)
     return service_monitor_.checkServiceStatus(service_name);
 }
 
-void SystemMonitor::getGsmInfo(std::string &signal, std::string &simStatus,
-                                std::string &network, std::string &moduleInfo,
-                                int timeout_ms)
+void SystemMonitor::getSignalInfo(std::string &type, int &dbm)
 {
-    gsm_monitor_.getAllInfo(signal, simStatus, network, moduleInfo, timeout_ms);
+    SignalMonitor::Signal signal = signal_monitor_.getSignal();
+    type = signal.type;
+    dbm = signal.dbm;
 }
 
 bool SystemMonitor::getGpsGGAInfo(std::string &time, float &latitude, char &lat_dir,

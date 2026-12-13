@@ -1,0 +1,18 @@
+{
+  "signalingUrl": "fy403.cn",
+  "signalingPort": 8000,
+  "stunServer": "stun.l.google.com",
+  "stunPort": 19302,
+  "turnServer": "tx.fy403.cn",
+  "turnPort": 3478,
+  "turnUser": "fy403",
+  "turnPass": "qwertyuiop",
+  "remoteId": "data_dfj329jfd1234567",
+  "autoReconnect": true,
+  "reconnectIntervalMs": 3000,
+  "controlTimeoutMs": 500,
+  "heartbeatIntervalMs": 300,
+  "transportMode": "sse",
+  "ssePort": 3000,
+  "sseHost": "0.0.0.0"
+}

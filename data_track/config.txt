@@ -19,9 +19,16 @@ turnPass=qwertyuiop               # TURN服务器密码
 # Motor Controller Configuration (电机控制器配置)
 # 协议层已统一为 raw PWM 1000~2000us（中位1500），脉冲范围/百分比参数已移除
 # =============================================================================
-usbDevice=/dev/ttyS5            # 电机驱动板串口设备
-ttyBaudrate=420000                # 串口波特率
+usbDevice=/dev/ttyS9            # 串口设备；BLE 时写 ble（自动发现）或 ble:MAC / ble:设备名
+ttyBaudrate=420000                # 串口波特率（BLE 时忽略）
 motorDriverType=crsf               # 电机驱动类型：crsf / pwm / dummy(调试用)
+
+# ---------------- BLE 串口（ESP32 NUS，需宿主机运行 bluetoothd） ----------------
+# 用法：把上面 usbDevice 的值改成 ble，按"NUS 服务 + 设备名授权码"自动发现（只保留一行 usbDevice）
+# bleAuthCode=XRTC                 # 授权码：设备名须包含它（与 App 设置一致）；留空则按 xrtc/crsf 宽松匹配
+# bleDeviceName=XRTC-CRSF          # 可选：进一步限定设备名包含该串
+# bleMtu=256                       # 期望 ATT MTU，默认 256（一帧一片，对齐 App）；链路 MTU 不足自动回退到 20
+# bleWriteIntervalMs=10            # 两次 GATT 写的最小间隔（毫秒），对应 Android 端 10ms 限速
 
 # =============================================================================
 # CRSF 驱动参数（motorDriverType=crsf 时有效）
@@ -59,16 +66,16 @@ motorDriverType=crsf               # 电机驱动类型：crsf / pwm / dummy(调
 # pwmProtoTurnIdx=1               # 左右转向对应的协议通道索引（默认1，即frame.channels[1]）
 
 # =============================================================================
-# GSM Module Configuration (4G模块回传元数据配置)
+# 网络信号强度：由 SignalMonitor 通过通用 Linux 接口（/proc/net/route、
+# /proc/net/wireless、ModemManager）异步采集，无视底层硬件型号，无需配置串口。
+# 旧 gsmPort / gsmBaudrate 已废弃，保留在配置文件中也不会被读取。
 # =============================================================================
-# gsmPort=/dev/ttyACM0              # 4G模块串口设备
-# gsmBaudrate=115200                # 4G模块波特率
 
 # =============================================================================
 # GPS Module Configuration (GPS模块配置) 必须支持NMEA协议
 # =============================================================================
-# gpsPort=/dev/ttyS5                # GPS模块串口设备（可选）
-# gpsBaudrate=38400                 # GPS模块波特率
+gpsPort=/dev/ttyS5                # GPS模块串口设备（可选）
+gpsBaudrate=38400                 # GPS模块波特率
 
 # =============================================================================
 # Restart Configuration (重启配置)

@@ -5,6 +5,11 @@ Wants=docker.service
 
 [Service]
 Type=oneshot
+# 画质/延迟档位: lowlatency(曝光10ms) | balanced(20ms) | quality(33ms，最亮，拖影最重)
+Environment=IMX219_PROFILE=balanced
+# 模拟增益由档位决定(quality=5x / balanced=8x / lowlatency=11x)，不要在这里写死
+# 数字增益: 1 = 不使用(保持出厂锁死)
+Environment=IMX219_ISP_DGAIN_MAX=1
 ExecStart=/usr/local/bin/imx219-config-wrapper.sh
 RemainAfterExit=yes
 StandardOutput=journal

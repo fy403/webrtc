@@ -76,8 +76,22 @@ bool NetworkMonitor::getStatsInternal(double &rx_speed, double &tx_speed)
             // 去掉右侧空格（如果有）
             interface.erase(interface.find_last_not_of(" \t") + 1);
 
-            // 排除回环和虚拟接口
-            if (interface == "lo" || interface.find("virbr") != std::string::npos)
+            // 排除回环与虚拟接口：host network 下 docker0 / veth / br-* 与物理网卡
+            // 会对同一份流量重复计数，累加会让网速虚高
+            static const char *virtualPrefixes[] = {
+                "lo", "virbr", "veth", "docker", "br", "tun", "tap",
+                "wg", "dummy", "sit", "vmnet", "vnet"
+            };
+            bool isVirtual = false;
+            for (const char *p : virtualPrefixes)
+            {
+                if (interface.rfind(p, 0) == 0)
+                {
+                    isVirtual = true;
+                    break;
+                }
+            }
+            if (isVirtual)
                 continue;
 
             // 提取冒号后的数字部分
@@ -111,8 +125,15 @@ bool NetworkMonitor::getStatsInternal(double &rx_speed, double &tx_speed)
 
         if (last_rx_bytes_ > 0 && time_diff > 0)
         {
-            rx_speed = (total_rx - last_rx_bytes_) / time_diff / 1024.0; // KB/s
-            tx_speed = (total_tx - last_tx_bytes_) / time_diff / 1024.0; // KB/s
+            // 计数器回绕 / 接口重置时差值可能为负，按 0 处理，避免发出巨大无符号数
+            double delta_rx = total_rx >= last_rx_bytes_
+                ? static_cast<double>(total_rx - last_rx_bytes_) : 0.0;
+            double delta_tx = total_tx >= last_tx_bytes_
+                ? static_cast<double>(total_tx - last_tx_bytes_) : 0.0;
+            // 协议单位为 bit/s，与 Android 发送端 TrafficStats 差分一致；
+            // 接收端（网页）按 rx_speed / 1000 显示 Kbps
+            rx_speed = delta_rx * 8.0 / time_diff;
+            tx_speed = delta_tx * 8.0 / time_diff;
         }
         else
         {
