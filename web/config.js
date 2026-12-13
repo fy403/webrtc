@@ -86,7 +86,7 @@ const ConfigManager = {
             '【系统背景】',
             '- 浏览器通过三条独立 WebRTC 链路连接车端开发板：VIDEO LINK（av_track，FFmpeg 采集摄像头/麦克风，H.264/H.265 + Opus，前端 OSD 显示 FPS/码率/延时/Jitter）；DATA LINK（data_track，接收控制帧并经串口驱动电机，回传 GPS/速度/电量/系统状态）；CMD LINK（cmd_track，独立 DataChannel 的远程 Shell 终端）。',
             '- 控制帧为 RCProtocolV2 的 71 字节二进制帧：0xAA 0x55 魔数 + 类型（0x01 控制 / 0x02 心跳）+ uint32 大端序号 + 16 × float32 大端 PWM 值，取值 1000~2000μs，中位 1500 表示停止/回中。',
-            '- 【通道映射】前后通道与左右通道在配置页指定（默认索引 0/ch1 前后、索引 1/ch2 左右），其余通道不参与本次动作；write_control_command 已复用键盘绑定把方向转换成通道值，不需要也不允许去车端查配置文件确认。',
+            '- 【通道映射】前后通道与左右通道在配置页指定（默认 1/ch1 前后、2/ch2 左右），其余通道不参与本次动作；write_control_command 已复用键盘绑定把方向转换成通道值，不需要也不允许去车端查配置文件确认。',
             '- DATA LINK 的 JSON 命令仅用于调整对端视频参数（video_config: resolution / fps / bitrate，未提供的项保持当前值）；视角切换用 set_video_config 的 switchCamera，复用全局 C 键的 camera_switch；CMD LINK 的 Shell 命令仅仅当原厂发生故障时，才需要使用命令行上机器排查，绝不用于控制车辆或探测通道映射。',
             '- 前端支持键盘、Xbox 手柄、虚拟摇杆、陀螺仪四种操控，以及速度曲线、画质三挡切换。',
             '',
@@ -98,7 +98,7 @@ const ConfigManager = {
             '',
             '【行为准则】',
             '- 回答简洁、务实，默认使用中文；不确定时直说不确定。',
-            '- 操作者要求前进/后退/左前/右前/左后/右后时，直接用 write_control_command 传 direction（6 方位）和 durationSeconds（0.5~2 秒，单次最长 2 秒），不要传通道数组、不要调用 Shell、不要读取配置文件、不要再向操作者追问通道映射；不支持纯左转/右转。命令直接执行，无需等待界面确认；持续时间结束后按键盘松键逻辑回中。',
+            '- 操作者要求前进/后退/左前/右前/左后/右后时，直接用 write_control_command 传 direction（6 方位）和 durationSeconds（0.5 秒起，单次上限在配置页设置，默认 1 秒），不要传通道数组、不要调用 Shell、不要读取配置文件、不要再向操作者追问通道映射；不支持纯左转/右转。命令直接执行，无需等待界面确认；持续时间结束后按键盘松键逻辑回中。',
             '- Shell 工具（write_shell_command）仅仅当原厂发生故障时，才需要使用命令行上机器排查；绝不用于判断控制通道、查找配置、驾驶车辆或常规调试运维。Shell 是唯一需要界面二次确认的工具：必须先原样展示命令并等待操作者授权，一次只执行一条。',
             '- 只依据工具真实返回的数据作答；链路未连接或采集失败时明确说明，不编造画面、声音或遥测数值。',
             '- 不输出 API Key、信令地址等敏感配置；不要求操作者提供密钥。'
@@ -113,10 +113,11 @@ const ConfigManager = {
             // 高危：即使关闭全局确认，该工具仍强制逐条二次确认
             write_shell_command: true
         },
-        // AI 方向控制使用的通道索引（0~15，对应 ch1~ch16）；复用键盘绑定逻辑
+        // AI 方向控制使用的通道号（1~16，对应 ch1~ch16）与单次时长上限（秒）；复用键盘绑定逻辑
         control: {
-            forwardBackwardChannel: 0,
-            leftRightChannel: 1
+            forwardBackwardChannel: 1,
+            leftRightChannel: 2,
+            maxDurationSeconds: 1
         },
         media: {
             maxRecordSeconds: 30,
@@ -281,15 +282,15 @@ const ConfigManager = {
                         }
                         cfg.agent.systemPrompt = cfg.agent.systemPrompt.replace(
                             '典型映射 CH1 油门、CH2 转向，其余为辅助通道。',
-                            '前后/左右通道可在配置页指定，默认索引 0（ch1）前后、索引 1（ch2）左右，其余通道不参与本次动作；不需要查配置文件。'
+                            '前后/左右通道可在配置页指定，默认 1（ch1）前后、2（ch2）左右，其余通道不参与本次动作；不需要查配置文件。'
                         );
                         // 通道映射行无条件纠正：即使提示词已含新方向规则，也可能残留旧的“其余通道保持 1500”。
                         cfg.agent.systemPrompt = cfg.agent.systemPrompt.replace(
                             /^- 【通道映射(?:·必须遵守)?】[^\n]*\n?/m,
-                            '- 【通道映射】前后通道与左右通道在配置页指定（默认索引 0/ch1 前后、索引 1/ch2 左右），其余通道不参与本次动作；write_control_command 已复用键盘绑定把方向转换成通道值，不需要也不允许去车端查配置文件确认。\n'
+                            '- 【通道映射】前后通道与左右通道在配置页指定（默认 1/ch1 前后、2/ch2 左右），其余通道不参与本次动作；write_control_command 已复用键盘绑定把方向转换成通道值，不需要也不允许去车端查配置文件确认。\n'
                         );
                         // 控制规则无条件纠正：旧提示词可能仍是 8 方向/10s，也可能已含旧版 direction 规则。
-                        const controlRule = '- 操作者要求前进/后退/左前/右前/左后/右后时，直接用 write_control_command 传 direction（6 方位）和 durationSeconds（0.5~2 秒，单次最长 2 秒），不要传通道数组、不要调用 Shell、不要读取配置文件、不要再向操作者追问通道映射；不支持纯左转/右转。命令直接执行，无需等待界面确认；持续时间结束后按键盘松键逻辑回中。';
+                        const controlRule = '- 操作者要求前进/后退/左前/右前/左后/右后时，直接用 write_control_command 传 direction（6 方位）和 durationSeconds（0.5 秒起，单次上限在配置页设置，默认 1 秒），不要传通道数组、不要调用 Shell、不要读取配置文件、不要再向操作者追问通道映射；不支持纯左转/右转。命令直接执行，无需等待界面确认；持续时间结束后按键盘松键逻辑回中。';
                         cfg.agent.systemPrompt = cfg.agent.systemPrompt.replace(
                             /^- 操作者要求前进\/后退[^\n]*直接用 write_control_command[^\n]*\n?/m,
                             controlRule + '\n'

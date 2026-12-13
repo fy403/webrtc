@@ -41,6 +41,19 @@
         }
     }
 
+    // write_control_command 单次时长上限：配置页可设 0.5~10s，默认 1s
+    function controlMaxDuration(cfg) {
+        return clamp(cfg && cfg.control && cfg.control.maxDurationSeconds, 0.5, 10, 1);
+    }
+
+    // 工具 schema 允许随配置变化（目前只有 write_control_command 的时长上限）
+    function parametersFor(desc, cfg) {
+        if (typeof desc.parameters === 'function') return desc.parameters;
+        return typeof desc.parametersFromConfig === 'function'
+            ? desc.parametersFromConfig(desc.parameters, cfg)
+            : desc.parameters;
+    }
+
     function fail(reason) {
         return {
             ok: false,
@@ -73,6 +86,7 @@
             name: desc.name,
             description: desc.description,
             parameters: desc.parameters,
+            parametersFromConfig: desc.parametersFromConfig,
             execute: desc.execute,
             requiresConfirmation: !!desc.requiresConfirmation,
             // confirmAlways：高危工具（如 Shell）不受全局确认开关影响，始终逐条确认
@@ -104,7 +118,7 @@
                 group: desc.group,
                 requiresConfirmation: desc.requiresConfirmation,
                 enabled: enabled[desc.name] !== false,
-                parameters: desc.parameters
+                parameters: parametersFor(desc, cfg)
             });
         });
         return out;
@@ -230,7 +244,7 @@
         descriptors.forEach((desc, name) => {
             if (enabled[name] === false) return;   // 配置页关闭的工具不下发给模型
 
-            let parameters = desc.parameters;
+            let parameters = parametersFor(desc, cfg);
             let strict = desc.strict !== false;
             if (typeof parameters === 'function') {
                 if (!z) throw new Error('工具 ' + name + ' 使用 zod schema，但未传入 z');
@@ -490,7 +504,7 @@
         register({
             name: 'write_control_command',
             group: 'control',
-            description: '按方向驾驶车辆：只需传 direction（6 个方位：前进/后退/左前/右前/左后/右后，或对应英文别名）和 durationSeconds（≥0.5s，单次最大 2s）。不支持纯左转/右转。前后/左右通道在配置页指定（默认索引 0/1）；工具复用键盘按键绑定与 ChannelKeyBinder 曲线，把方向转换成对应 keydown/keyup，由现有 DATA LINK 20Hz 控制循环发送，松键后按键盘逻辑回中。不要传 PWM 通道数组，不要查配置或用 Shell。直接执行、不需要二次确认（只有 Shell 工具需要授权）。',
+            description: '按方向驾驶车辆：只需传 direction（6 个方位：前进/后退/左前/右前/左后/右后，或对应英文别名）和 durationSeconds（≥0.5s，单次上限由配置页「最大控制持续时间」决定，默认 1s）。不支持纯左转/右转。前后/左右通道在配置页指定（默认 1/ch1 前后、2/ch2 左右）；工具复用键盘按键绑定与 ChannelKeyBinder 曲线，把方向转换成对应 keydown/keyup，由现有 DATA LINK 20Hz 控制循环发送，松键后按键盘逻辑回中。不要传 PWM 通道数组，不要查配置或用 Shell。直接执行、不需要二次确认（只有 Shell 工具需要授权）。',
             parameters: {
                 type: 'object',
                 properties: {
@@ -506,12 +520,26 @@
                     durationSeconds: {
                         type: 'number',
                         minimum: 0.5,
-                        maximum: 2,
-                        description: '持续时间（秒），最小 0.5s、单次最大 2s；到时自动松开按键并回中'
+                        maximum: 1,
+                        description: '持续时间（秒），最小 0.5s、单次最大 1s；到时自动松开按键并回中'
                     }
                 },
                 required: ['direction', 'durationSeconds'],
                 additionalProperties: false
+            },
+            parametersFromConfig: (schema, cfg) => {
+                const max = controlMaxDuration(cfg);
+                return {
+                    ...schema,
+                    properties: {
+                        ...schema.properties,
+                        durationSeconds: {
+                            ...schema.properties.durationSeconds,
+                            maximum: max,
+                            description: `持续时间（秒），最小 0.5s、单次最大 ${max}s（配置页「最大控制持续时间」，默认 1s）；到时自动松开按键并回中`
+                        }
+                    }
+                };
             },
             timeoutMs: 20000,
             execute: async (args) => {
@@ -526,19 +554,20 @@
 
                 const direction = normalizeControlDirection(args && args.direction);
                 if (!direction) return fail('direction 必须是 6 个方位之一：前进/后退/左前/右前/左后/右后（不支持纯左转/右转）');
-                const duration = Number(args && args.durationSeconds);
-                if (!Number.isFinite(duration) || duration < 0.5) return fail('durationSeconds 至少为 0.5 秒');
-                if (duration > 2) return fail('单次移动时长不能超过 2 秒');
+                const requested = Number(args && args.durationSeconds);
+                if (!Number.isFinite(requested) || requested < 0.5) return fail('durationSeconds 至少为 0.5 秒');
 
                 const cfg = getConfig();
                 const control = (cfg && cfg.control) || {};
-                const fbIndex = Math.round(clamp(control.forwardBackwardChannel, 0, 15, 0));
-                const lrIndex = Math.round(clamp(control.leftRightChannel, 0, 15, 1));
-                if (fbIndex === lrIndex) {
+                const maxDuration = controlMaxDuration(cfg);
+                const duration = Math.min(requested, maxDuration);
+                const fbChannel = Math.round(clamp(control.forwardBackwardChannel, 1, 16, 1));
+                const lrChannel = Math.round(clamp(control.leftRightChannel, 1, 16, 2));
+                if (fbChannel === lrChannel) {
                     return fail('配置错误：前后通道与左右通道不能相同，请在 AI Agent 配置中修正');
                 }
 
-                const keys = resolveControlKeys(binder, fbIndex, lrIndex, direction);
+                const keys = resolveControlKeys(binder, fbChannel, lrChannel, direction);
                 if (keys.error) return fail(keys.error);
 
                 // 输入框有焦点时 ChannelKeyBinder 会忽略键盘事件；临时移开焦点，结束后恢复。
@@ -563,8 +592,10 @@
                         direction: direction,
                         directionLabel: CONTROL_DIRECTIONS[direction].label,
                         durationSeconds: duration,
-                        forwardBackwardChannel: fbIndex,
-                        leftRightChannel: lrIndex,
+                        maxDurationSeconds: maxDuration,
+                        clipped: duration < requested,
+                        forwardBackwardChannel: fbChannel,
+                        leftRightChannel: lrChannel,
                         keys: keys.codes,
                         channelValues: channelValues,
                         protocol: 'RCProtocolV2 binary frame (71 bytes)',
@@ -765,26 +796,26 @@
         }
     }
 
-    function resolveControlKeys(binder, fbIndex, lrIndex, direction) {
+    function resolveControlKeys(binder, fbChannel, lrChannel, direction) {
         const axis = CONTROL_DIRECTIONS[direction];
-        const fbBinding = binder.getBinding(fbIndex + 1);
-        const lrBinding = binder.getBinding(lrIndex + 1);
-        const keyFor = (binding, index, sign) => {
-            if (!binding) return { error: `通道 ${index}（ch${index + 1}）未绑定按键，请先在主页配置为连续按键模式` };
-            if (binding.type !== 'continuous') return { error: `通道 ${index}（ch${index + 1}）不是连续按键模式，无法按方向控制` };
-            if (!binding.positiveKey || !binding.negativeKey) return { error: `通道 ${index}（ch${index + 1}）缺少正向/反向按键绑定` };
+        const fbBinding = binder.getBinding(fbChannel);
+        const lrBinding = binder.getBinding(lrChannel);
+        const keyFor = (binding, channel, sign) => {
+            if (!binding) return { error: `通道 ${channel}（ch${channel}）未绑定按键，请先在主页配置为连续按键模式` };
+            if (binding.type !== 'continuous') return { error: `通道 ${channel}（ch${channel}）不是连续按键模式，无法按方向控制` };
+            if (!binding.positiveKey || !binding.negativeKey) return { error: `通道 ${channel}（ch${channel}）缺少正向/反向按键绑定` };
             // invert 会由 ChannelKeyBinder 翻转实际 PWM，这里按键盘操作后的物理方向选键。
             const usePositive = binding.invert ? sign < 0 : sign > 0;
             return { code: usePositive ? binding.positiveKey : binding.negativeKey };
         };
         const codes = [];
         if (axis.forward) {
-            const r = keyFor(fbBinding, fbIndex, axis.forward);
+            const r = keyFor(fbBinding, fbChannel, axis.forward);
             if (r.error) return r;
             codes.push(r.code);
         }
         if (axis.turn) {
-            const r = keyFor(lrBinding, lrIndex, axis.turn);
+            const r = keyFor(lrBinding, lrChannel, axis.turn);
             if (r.error) return r;
             codes.push(r.code);
         }
@@ -804,7 +835,7 @@
                 type: 'function',
                 name: name,
                 description: desc.description,
-                parameters: desc.parameters,
+                parameters: parametersFor(desc, cfg),
                 strict: false
             });
         });

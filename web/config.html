@@ -368,14 +368,19 @@
             </div>
             <div class="config-grid">
                 <div class="form-group">
-                    <label class="form-label">前后通道索引 (0~15)</label>
-                    <input type="number" class="form-input" id="agentControlForwardBackwardChannel" min="0" max="15" step="1">
-                    <div class="help-text">默认 0（ch1），正向前进、反向后退；需与左右通道不同</div>
+                    <label class="form-label">前后通道索引 (1~16)</label>
+                    <input type="number" class="form-input" id="agentControlForwardBackwardChannel" min="1" max="16" step="1">
+                    <div class="help-text">默认 1（ch1），正向前进、反向后退；需与左右通道不同</div>
                 </div>
                 <div class="form-group">
-                    <label class="form-label">左右通道索引 (0~15)</label>
-                    <input type="number" class="form-input" id="agentControlLeftRightChannel" min="0" max="15" step="1">
-                    <div class="help-text">默认 1（ch2），用于斜向移动的左右分量；复用该通道现有键位与曲线</div>
+                    <label class="form-label">左右通道索引 (1~16)</label>
+                    <input type="number" class="form-input" id="agentControlLeftRightChannel" min="1" max="16" step="1">
+                    <div class="help-text">默认 2（ch2），用于斜向移动的左右分量；复用该通道现有键位与曲线</div>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">最大控制持续时间 (s)</label>
+                    <input type="number" class="form-input" id="agentControlMaxDurationSeconds" min="0.5" max="10" step="0.5">
+                    <div class="help-text">write_control_command 单次移动时长上限，默认 1s；超出的时长会被截断，到时松键回中</div>
                 </div>
             </div>
             <div class="config-grid">
@@ -1158,6 +1163,7 @@
             const control = cfg.control || {};
             aiSetValue('agentControlForwardBackwardChannel', control.forwardBackwardChannel);
             aiSetValue('agentControlLeftRightChannel', control.leftRightChannel);
+            aiSetValue('agentControlMaxDurationSeconds', control.maxDurationSeconds);
 
             const security = cfg.security || {};
             aiSetChecked('agentAllowPrivateNetwork', security.allowPrivateNetwork, false);
@@ -1232,8 +1238,9 @@
                     attachScreenshotToModel: true
                 },
                 control: {
-                    forwardBackwardChannel: Math.round(aiReadNumber('agentControlForwardBackwardChannel', 0, 15, 0)),
-                    leftRightChannel: Math.round(aiReadNumber('agentControlLeftRightChannel', 0, 15, 1))
+                    forwardBackwardChannel: Math.round(aiReadNumber('agentControlForwardBackwardChannel', 1, 16, 1)),
+                    leftRightChannel: Math.round(aiReadNumber('agentControlLeftRightChannel', 1, 16, 2)),
+                    maxDurationSeconds: aiReadNumber('agentControlMaxDurationSeconds', 0.5, 10, 1)
                 },
                 security: {
                     allowPrivateNetwork: aiReadChecked('agentAllowPrivateNetwork', false)
